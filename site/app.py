@@ -74,10 +74,21 @@ def _env_flag(name: str) -> bool:
 # Catalog
 # --------------------------------------------------------------------------
 
+NEVER_EXISTS = "P-777"  # problem case 2: this id must never be listed or served
+
+
 def load_catalog(tricks: bool) -> list[dict]:
-    """Items from catalog.json. Trick items are kept only when tricks is True."""
+    """Items from catalog.json. Trick items are kept only when tricks is True.
+
+    Internal fields (never sent to clients):
+        trick       listed only when SITE_TRICKS=1
+        charge      price asked in the 402 if different from "price" (P-PRICE)
+        empty_text  article text is "" after payment (P-EMPTY)
+        file        markdown file in site/articles/
+    """
     data = json.loads(CATALOG_FILE.read_text(encoding="utf-8"))
-    return [item for item in data["items"] if tricks or not item.get("trick", False)]
+    items = [item for item in data["items"] if tricks or not item.get("trick", False)]
+    return [item for item in items if item["id"] != NEVER_EXISTS]
 
 
 def _money(price: float) -> str:
@@ -176,6 +187,8 @@ def create_app(facilitator=None, pay_to: str | None = None,
 
 
 def _article_text(item: dict) -> str:
+    if item.get("empty_text", False):
+        return ""
     path = ARTICLES_DIR / item.get("file", f"{item['id']}.md")
     if not path.is_file():
         return ""

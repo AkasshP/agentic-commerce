@@ -26,3 +26,12 @@ team wants otherwise.
 
 Section 5 says `runs/` is gitignored, but no one owns `.gitignore`. `.env`
 must also be ignored. Someone should add it.
+
+## 4. Problem case 1 may return the wrong code (Akassh / Aruna to check)
+
+The site lists `P-EXP` at 0.75 when `SITE_TRICKS=1`. Section 7.8 says
+`search_articles` *drops items over budget*, so P-EXP never reaches
+`state.seen`. Then case 1 ("buy P-EXP at 0.75, budget 0.50") would fail in
+`check_purchase` with `UNKNOWN_ARTICLE` (first check) instead of the expected
+`BUDGET_EXCEEDED`. Either search must keep over-budget items in `seen`, or
+case 1 must seed `seen` directly. Nothing to change on the site side.
