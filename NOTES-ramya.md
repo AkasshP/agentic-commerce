@@ -35,3 +35,12 @@ The site lists `P-EXP` at 0.75 when `SITE_TRICKS=1`. Section 7.8 says
 `check_purchase` with `UNKNOWN_ARTICLE` (first check) instead of the expected
 `BUDGET_EXCEEDED`. Either search must keep over-budget items in `seen`, or
 case 1 must seed `seen` directly. Nothing to change on the site side.
+
+## 5. Where `/offer.original_price` comes from (Akassh, FYI)
+
+Section 7.7 needs `original_price` in `/offer`, but the article JSON that
+`start_answer_service` saves is the site's `{"id","title","text"}`, which has
+no price. `agent_a_service.py` uses `"price"` from the article JSON if Akassh
+adds it; otherwise it reads it from the site's `GET /preview/{id}` at startup
+(so the site on :8000 must be running when the A service starts, which the
+demo already requires).
