@@ -1,3 +1,4 @@
 python-dotenv
 httpx
 x402[evm]
+web3
