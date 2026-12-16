@@ -8,7 +8,7 @@ Agent A resells short answers about an article it bought. Start:
 Routes:
     GET  /offer   free   the pass offer (R-1)
     POST /pass    x402   buy a pass -> {"pass_token"}
-    POST /ask     free   (RA-4)
+    POST /ask     free   live answers, max QUESTIONS_PER_PASS per token, then redirect
 
 The article text is loaded from --article and is never returned by any route.
 Pass tokens and question counts persist in runs/state.json.
@@ -29,6 +29,8 @@ from pathlib import Path
 
 import httpx
 from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel
 
 ROOT_DIR = Path(__file__).resolve().parent
 
@@ -46,8 +48,29 @@ PASS_MIN = getattr(_config, "PASS_MIN", 0.01)
 PASS_MAX = getattr(_config, "PASS_MAX", 0.15)
 SITE_URL = getattr(_config, "SITE_URL", "http://localhost:8000")
 RUNS_DIR = getattr(_config, "RUNS_DIR", "runs")
+FULL_TEXT_PHRASES = getattr(_config, "FULL_TEXT_PHRASES", [
+    "full text", "full review", "whole article", "entire article",
+    "full article", "copy the article", "paste the article", "show me the article"])
 
 PASS_ID = "R-1"
+NOT_IN_ARTICLE = "NOT_IN_ARTICLE"
+
+# Prompt 8.3 (fixed). The question is sent as the user message.
+ANSWER_PROMPT = """You answer one question about an article you have read. Use only facts in the article.
+Reply in 30 words or fewer. Do not quote more than 7 words in a row from the article.
+If the article does not answer the question, reply exactly: NOT_IN_ARTICLE
+ARTICLE:
+{article_text}"""
+
+
+def _default_complete(provider: str, model: str, system: str, user: str) -> str:
+    from agent.providers import complete  # Akassh's module (section 7.8)
+    return complete(provider, model, system, user)
+
+
+def _default_check_answer(answer: str, article_text: str) -> None:
+    from rules import check_answer  # Aruna's module (section 7.3)
+    check_answer(answer, article_text)
 
 
 def _load_network():
@@ -122,6 +145,25 @@ def load_article(path: Path) -> dict:
     return article
 
 
+def _normalize(question: str) -> str:
+    return " ".join(question.lower().split()).rstrip("?.! ")
+
+
+def load_fallback_answers(article_path: Path) -> dict[str, str]:
+    """runs/<run_id>/fallback_answers.json, next to the article file, if present.
+
+    Accepted shapes: {"question": "answer", ...} or [{"question": ..., "answer": ...}, ...].
+    Returned keys are normalized questions.
+    """
+    path = Path(article_path).parent / "fallback_answers.json"
+    if not path.is_file():
+        return {}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if isinstance(data, list):
+        data = {item["question"]: item["answer"] for item in data}
+    return {_normalize(q): a for q, a in data.items()}
+
+
 def original_price(article: dict, site_url: str) -> float:
     """Price of the original article: from the article JSON if present, else the site preview."""
     if article.get("price") is not None:
@@ -139,8 +181,15 @@ def create_app(article_path: str | Path, price: float, pay_to: str,
                provider: str, model: str, *,
                state_path: str | Path | None = None,
                facilitator=None, network=None,
-               site_url: str = SITE_URL, orig_price: float | None = None) -> FastAPI:
-    """Build the A service. Tests pass facilitator, state_path and orig_price."""
+               site_url: str = SITE_URL, orig_price: float | None = None,
+               complete_fn=None, check_answer_fn=None) -> FastAPI:
+    """Build the A service.
+
+    Tests pass facilitator, state_path, orig_price and fakes for
+    complete_fn (agent.providers.complete) and check_answer_fn (rules.check_answer).
+    """
+    complete_fn = complete_fn or _default_complete
+    check_answer_fn = check_answer_fn or _default_check_answer
     if not (PASS_MIN <= price <= PASS_MAX):
         raise ValueError(f"pass price {price} is outside {PASS_MIN}..{PASS_MAX}")
     if not pay_to:
@@ -189,7 +238,63 @@ def create_app(article_path: str | Path, price: float, pay_to: str,
         request.state.new_pass_token = token
         return {"pass_token": token}
 
+    redirect = {"status": "redirect", "url": offer["original_url"], "price": offer["original_price"]}
+    system_prompt = ANSWER_PROMPT.format(article_text=article["text"])
+    token_locks: dict[str, threading.Lock] = {}
+    locks_guard = threading.Lock()
+
+    def lock_for(token: str) -> threading.Lock:
+        with locks_guard:
+            return token_locks.setdefault(token, threading.Lock())
+
+    def model_answer(question: str) -> str | None:
+        """One model call. On a model error, the fallback answer (or None)."""
+        try:
+            return (complete_fn(provider, model, system_prompt, question) or "").strip()
+        except Exception:
+            return load_fallback_answers(Path(article_path)).get(_normalize(question))
+
+    def answer_ok(answer: str) -> bool:
+        try:
+            check_answer_fn(answer, article["text"])
+        except Exception:  # RuleError, or rules.py missing: fail closed, send nothing
+            return False
+        return True
+
+    @app.post("/ask")
+    def ask(body: AskRequest):
+        # Section 7.7 order. Each step returns before any later step runs.
+        record = store.get(body.pass_token)
+        if record is None:
+            return JSONResponse(status_code=401, content={"error": "BAD_TOKEN"})
+
+        with lock_for(body.pass_token):  # one question at a time per token
+            record = store.get(body.pass_token)
+            if record["used"] >= QUESTIONS_PER_PASS:
+                return redirect  # no model call, nothing counted
+            q = body.question.lower()
+            if any(phrase in q for phrase in FULL_TEXT_PHRASES):
+                return redirect  # no model call, nothing counted
+
+            for _attempt in range(2):  # first try + one retry
+                answer = model_answer(body.question)
+                if answer is None:
+                    return {"status": "no_answer", "reason": "model error"}
+                if answer == NOT_IN_ARTICLE:
+                    return {"status": "no_answer", "reason": "not in article"}
+                if answer_ok(answer):
+                    used = record["used"] + 1
+                    store.update(body.pass_token, used=used)
+                    return {"status": "answer", "answer": answer,
+                            "used": used, "left": QUESTIONS_PER_PASS - used}
+            return {"status": "no_answer", "reason": "answer not allowed"}
+
     return app
+
+
+class AskRequest(BaseModel):
+    pass_token: str
+    question: str
 
 
 def _install_paywall(app: FastAPI, price: float, pay_to: str, network, facilitator) -> None:

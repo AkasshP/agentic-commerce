@@ -44,3 +44,20 @@ no price. `agent_a_service.py` uses `"price"` from the article JSON if Akassh
 adds it; otherwise it reads it from the site's `GET /preview/{id}` at startup
 (so the site on :8000 must be running when the A service starts, which the
 demo already requires).
+
+## 6. `fallback_answers.json` format is not specified
+
+Section 7.7 says to use `runs/<run_id>/fallback_answers.json` when the model
+call errors, but gives no format. `agent_a_service.py` accepts either
+`{"<question>": "<answer>", ...}` or `[{"question": ..., "answer": ...}, ...]`,
+matched case-insensitively (ignoring extra spaces and a trailing `?`).
+Fallback answers still go through `rules.check_answer` before being sent.
+Whoever writes this file (Akassh's `start_answer_service`?) should use one of
+these shapes.
+
+## 7. `/ask` needs `agent.providers` and `rules` at runtime
+
+`/ask` imports `agent.providers.complete` and `rules.check_answer` when called
+(not at startup), so the service starts before those modules exist. If
+`rules.py` is missing, every answer is treated as failing the check, so
+nothing unchecked is ever sent.
