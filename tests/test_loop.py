@@ -22,7 +22,7 @@ NET = "eip155:84532"
 SITE_PAY_TO = "0xSITE"
 A_ADDRESS = "0xAAAA"
 B_ADDRESS = "0xBBBB"
-OUR_MODULES = ["agent.loop", "agent.tools", "agent.scripted", "logkit"]
+OUR_MODULES = ["agent.loop", "agent.tools", "agent.scripted", "logkit", "main", "report"]
 
 
 def forget_our_modules() -> None:
@@ -394,3 +394,88 @@ def test_no_private_key_or_wallet_reaches_the_model(env):
     sent = json.dumps([c["messages"] for c in env.providers.fake_calls], default=repr)
     assert "PRIVATE_KEY" not in sent and "Wallet" not in sent
     assert "PRIVATE_KEY" not in open(env.tmp / "runs" / "log.jsonl").read()
+
+
+# ---------------------------------------------------------------- main.py (AK-4)
+
+@pytest.fixture
+def app(env, monkeypatch):
+    """main.py with A on provider "fake" and B on "fake-b" (same scripted queue, different names)."""
+    monkeypatch.setenv("AGENT_A_PROVIDER", "fake")
+    monkeypatch.setenv("AGENT_A_MODEL", "scripted-a")
+    monkeypatch.setenv("AGENT_B_PROVIDER", "fake-b")
+    monkeypatch.setenv("AGENT_B_MODEL", "scripted-b")
+    env.providers.set_fake_replies([])                      # also clears fake_calls from earlier tests
+    real_chat = env.providers.chat
+    monkeypatch.setattr(env.providers, "chat", lambda provider, *a: real_chat(
+        "fake" if provider == "fake-b" else provider, *a))
+    import main
+    env.main = main
+    return env
+
+
+def test_demo_runs_a_then_b_and_stops_the_service(app, capsys):
+    app.approvals[:] = [True]
+    app.scripted.load(A_SCRIPT + B_SCRIPT)
+    assert app.main.main(["demo"]) == 0
+    out = capsys.readouterr().out
+    assert "Agent A: finished" in out and "Agent B: finished" in out
+    assert not app.world.service_up()
+    assert [r["status"] for r in tool_results(app, "ask")] == ["answer"] * 3 + ["redirect"]
+    runs = {json.loads(l)["run_id"] for l in open(app.tmp / "runs" / "log.jsonl")}
+    assert len(runs) == 1                                   # A and B share the demo run_id
+
+
+def test_refuses_when_both_agents_use_the_same_provider(app, monkeypatch, capsys):
+    monkeypatch.setenv("AGENT_B_PROVIDER", "FAKE")
+    assert app.main.main(["demo"]) == 2
+    assert "different AI providers" in capsys.readouterr().err
+    assert app.providers.fake_calls == []
+
+
+def test_refuses_when_settings_are_missing(app, monkeypatch, capsys):
+    monkeypatch.delenv("AGENT_B_MODEL")
+    assert app.main.main(["agent", "A", "--task", "x"]) == 2
+    assert "AGENT_B_MODEL" in capsys.readouterr().err
+
+
+def test_refuses_when_site_is_down(app, monkeypatch, capsys):
+    def down(url, params=None, timeout=None):
+        raise httpx.ConnectError("refused")
+    monkeypatch.setattr(httpx, "get", down)
+    assert app.main.main(["demo"]) == 2
+    assert "uvicorn site.app:app --port 8000" in capsys.readouterr().err
+    assert app.providers.fake_calls == []
+
+
+def test_refuses_when_network_config_refuses(app, monkeypatch, capsys):
+    def mainnet_without_note():
+        raise RuntimeError("base-mainnet needs MAINNET_NOTE_SENT")
+    monkeypatch.setattr(sys.modules["config"], "load_network", mainnet_without_note)
+    assert app.main.main(["demo"]) == 2
+    assert "MAINNET_NOTE_SENT" in capsys.readouterr().err
+
+
+def test_service_is_stopped_even_after_an_error(app, monkeypatch):
+    app.approvals[:] = [True]
+    app.scripted.load(A_SCRIPT)
+    real_run = app.loop.run_agent
+
+    def run_then_crash_on_b(role, *args):
+        if role == "B":
+            assert app.world.service_up()                  # A left the service running
+            raise RuntimeError("boom")
+        return real_run(role, *args)
+
+    monkeypatch.setattr(app.main.loop, "run_agent", run_then_crash_on_b)
+    with pytest.raises(RuntimeError):
+        app.main.main(["demo"])
+    assert not app.world.service_up()
+
+
+def test_single_agent_command(app, capsys):
+    app.approvals[:] = [True]
+    app.scripted.load(A_SCRIPT)
+    assert app.main.main(["agent", "A", "--task", A_TASK]) == 0
+    assert "Agent A: finished" in capsys.readouterr().out
+    assert not app.world.service_up()
