@@ -270,6 +270,7 @@ def _to_reply(item: Any, n: int) -> ModelReply:
 
 
 def _fake_next(kind: str, **kwargs) -> ModelReply:
+    kwargs["messages"] = list(kwargs.get("messages") or [])  # snapshot: the loop keeps appending
     fake_calls.append({"kind": kind, **kwargs})
     if not fake_replies:
         raise ProviderError("fake provider: no replies left")
