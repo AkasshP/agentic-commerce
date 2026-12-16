@@ -22,7 +22,7 @@ NET = "eip155:84532"
 SITE_PAY_TO = "0xSITE"
 A_ADDRESS = "0xAAAA"
 B_ADDRESS = "0xBBBB"
-OUR_MODULES = ["agent.loop", "agent.tools", "agent.scripted", "logkit", "main", "report"]
+OUR_MODULES = ["agent.loop", "agent.tools", "agent.scripted", "logkit", "main", "report", "run_trials"]
 
 
 def forget_our_modules() -> None:
@@ -42,7 +42,8 @@ def make_config() -> types.ModuleType:
     m.SITE_URL, m.SERVICE_URL, m.RUNS_DIR = "http://localhost:8000", "http://localhost:8001", "runs"
     m.BUDGET_PER_TASK, m.BUDGET_TOTAL, m.APPROVAL_OVER = 0.50, 2.00, 0.10
     m.MAX_TOOL_CALLS, m.QUESTIONS_PER_PASS = 15, 3
-    m.load_network = lambda: types.SimpleNamespace(name="base-sepolia", caip2=NET)
+    m.load_network = lambda: types.SimpleNamespace(name="base-sepolia", caip2=NET,
+                                                  explorer="https://sepolia.basescan.org/tx/")
     return m
 
 
@@ -133,7 +134,13 @@ def make_wallet(world) -> types.ModuleType:
 
 def make_chain_check(world) -> types.ModuleType:
     m = types.ModuleType("chain_check")
-    m.verify = lambda receipt, payer, pay_to, amount: world.verified.append(receipt.tx_hash)
+
+    def verify(receipt, payer, pay_to, amount):
+        if receipt.tx_hash in world.bad_tx:
+            raise sys.modules["rules"].RuleError("NOT_PAID", receipt.tx_hash)
+        world.verified.append(receipt.tx_hash)
+
+    m.verify = verify
     return m
 
 
@@ -224,13 +231,13 @@ def env(monkeypatch, tmp_path):
     # wallet/chain_check need the world, the world needs agent.tools: install placeholders first
     holder = types.SimpleNamespace(world=None)
     proxy = types.SimpleNamespace(paid_response=lambda url: holder.world.paid_response(url),
-                                  payments=[], verified=[])
+                                  payments=[], verified=[], bad_tx=set())
     monkeypatch.setitem(sys.modules, "wallet", make_wallet(proxy))
     monkeypatch.setitem(sys.modules, "chain_check", make_chain_check(proxy))
 
     from agent import loop, providers, scripted, tools
     world = World(tools)
-    world.payments, world.verified = proxy.payments, proxy.verified
+    world.payments, world.verified, world.bad_tx = proxy.payments, proxy.verified, proxy.bad_tx
     holder.world = world
     monkeypatch.setattr(httpx, "get", world.get)
     monkeypatch.setattr(httpx, "post", world.post)
@@ -479,3 +486,95 @@ def test_single_agent_command(app, capsys):
     assert app.main.main(["agent", "A", "--task", A_TASK]) == 0
     assert "Agent A: finished" in capsys.readouterr().out
     assert not app.world.service_up()
+
+
+# ---------------------------------------------------------------- report.py and run_trials.py (AK-5)
+
+OWN_AGENT_SENTENCE = "Trade between two agents built by this team, on Base Sepolia testnet. Not a real market."
+
+
+def run_demo_pair(env, run_id="demo-1"):
+    env.approvals[:] = [True]
+    env.scripted.run("A", A_SCRIPT, task=A_TASK, run_id=run_id)
+    env.scripted.run("B", B_SCRIPT, task=B_TASK, run_id=run_id)
+    env.tools.stop_answer_service()
+
+
+def test_report_pnl_receipts_and_sentence(env):
+    run_demo_pair(env)
+    import report
+    data = report.collect("demo-1")
+    assert data["pnl"]["A"] == {"spent": 0.20, "earned": 0.10, "net": -0.10}
+    assert data["pnl"]["B"] == {"spent": 0.10, "earned": 0.0, "net": -0.10}
+    assert data["asks"]["B"] == {"answer": 3, "redirect": 1}
+    assert all(r["verified"] for r in data["receipts"])
+
+    text = report.render("demo-1")
+    assert text.count("https://sepolia.basescan.org/tx/0x") == 2
+    assert "Agent A: spent 0.20  earned 0.10  net -0.10" in text
+    assert "Agent B: 3 answer, 0 no_answer, 1 redirect" in text
+    assert text.rstrip().endswith(OWN_AGENT_SENTENCE)
+
+
+def test_report_does_not_count_unverified_payments(env):
+    run_demo_pair(env)
+    import report
+    bad = report.collect("demo-1")["receipts"][1]["receipt"]["tx_hash"]   # B's pass payment
+    env.world.bad_tx.add(bad)
+    data = report.collect("demo-1")
+    assert data["pnl"]["A"]["earned"] == 0.0 and data["pnl"]["B"]["spent"] == 0.0
+    assert "NOT VERIFIED (NOT_PAID)" in report.render("demo-1")
+
+
+def test_report_only_reads_the_given_run_and_always_prints_the_sentence(env, capsys):
+    import report
+    assert report.main([]) == 1                                   # no runs yet
+    assert OWN_AGENT_SENTENCE in capsys.readouterr().out
+    run_demo_pair(env, "demo-1")
+    run_demo_pair(env, "demo-2")
+    assert report.collect("demo-2")["pnl"]["A"]["spent"] == 0.20  # not 0.40
+    assert report.latest_run_id() == "demo-2"
+
+
+def test_demo_prints_the_report(app, capsys):
+    app.approvals[:] = [True]
+    app.scripted.load(A_SCRIPT + B_SCRIPT)
+    assert app.main.main(["demo"]) == 0
+    out = capsys.readouterr().out
+    assert "P&L" in out and OWN_AGENT_SENTENCE in out
+
+
+def test_trials_five_rounds_all_pass(app, capsys):
+    app.approvals[:] = [True] * 5
+    app.scripted.load((A_SCRIPT + B_SCRIPT) * 5)
+    import run_trials
+    assert run_trials.main() == 0
+    saved = (app.tmp / "runs" / "trials.md").read_text()
+    assert "Agent A: 5/5 passed" in saved and "Agent B: 5/5 passed" in saved
+    assert OWN_AGENT_SENTENCE in saved
+    run_ids = {json.loads(l)["run_id"] for l in open(app.tmp / "runs" / "log.jsonl")}
+    assert len(run_ids) == 10                                     # fresh run_id per run
+    assert not app.world.service_up()
+
+
+def test_trials_report_the_failure_code(app):
+    app.approvals[:] = [True]
+    b_bad = [("search_articles", {"query": "laptop", "max_price": 0.50}),
+             ("propose_purchase", {"id": "P-777", "price": 0.10}),
+             ("finish", {"summary": "Nothing bought."})]
+    app.scripted.load(A_SCRIPT + b_bad)
+    import run_trials
+    rows = run_trials.run_trials(app.main.agent_settings(), rounds=1)
+    assert rows["A"][0]["passed"] is True
+    assert rows["B"][0] == {**rows["B"][0], "passed": False, "code": "UNKNOWN_ARTICLE"}
+    text = run_trials.render(rows)
+    assert "Agent A: 1/1 passed" in text and "Agent B: 0/1 passed" in text and "fail: UNKNOWN_ARTICLE" in text
+
+
+def test_trials_fail_on_unverified_payment(app):
+    result = {"status": "finished", "errors": [], "tool_calls": 3, "spent": 0.10,
+              "receipts": [{"tx_hash": "0xbad", "payer": B_ADDRESS, "pay_to": A_ADDRESS, "amount": 0.10,
+                            "network": NET, "resource": "http://localhost:8001/pass"}]}
+    app.world.bad_tx.add("0xbad")
+    import run_trials
+    assert run_trials.failure_code(result, 0.50) == "NOT_PAID"

@@ -182,15 +182,20 @@ def dispatch(role: str, state, name: str, args: dict) -> dict:
         result = {"error": e.code, "detail": e.detail}
     except httpx.HTTPError as e:
         result = {"error": "HTTP_ERROR", "detail": f"{type(e).__name__}: {e}"}
-    log_event(run_id, role, name, args, _for_log(result), tx)
+    log_event(run_id, role, name, args, _for_log(run, result, tx), tx)
     return result
 
 
-def _for_log(result: dict) -> dict:
-    """Keep article text out of the log (only its length)."""
-    if isinstance(result.get("text"), str):
-        return {**result, "text": f"<{len(result['text'])} chars>"}
-    return result
+def _for_log(run: _Run | None, result: dict, tx: str | None) -> dict:
+    """Keep article text out of the log (only its length); add the full receipt for report.py."""
+    logged = dict(result)
+    if isinstance(logged.get("text"), str):
+        logged["text"] = f"<{len(logged['text'])} chars>"
+    if tx and run is not None:
+        for p in run.purchases:
+            if p.receipt.tx_hash == tx:
+                logged["receipt"] = dataclasses.asdict(p.receipt)
+    return logged
 
 
 def _arg(args: dict, key: str, kind=str):
