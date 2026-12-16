@@ -1,0 +1,5 @@
+# Ramya (site + A service)
+fastapi
+uvicorn
+x402[fastapi,evm]>=2.31
+python-dotenv

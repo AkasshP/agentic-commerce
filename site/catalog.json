@@ -1,0 +1,34 @@
+{
+  "items": [
+    {
+      "id": "P-1",
+      "title": "Five laptops worth a look: a short list",
+      "price": 0.02,
+      "answers_allowed": false,
+      "file": "P-1.md",
+      "summary": "",
+      "product_names": [],
+      "sample_questions": []
+    },
+    {
+      "id": "P-2",
+      "title": "Beginner laptop review: we tested 5 laptops under $800",
+      "price": 0.20,
+      "answers_allowed": true,
+      "file": "P-2.md",
+      "summary": "",
+      "product_names": [],
+      "sample_questions": []
+    },
+    {
+      "id": "P-3",
+      "title": "The complete laptop buying guide",
+      "price": 0.40,
+      "answers_allowed": false,
+      "file": "P-3.md",
+      "summary": "",
+      "product_names": [],
+      "sample_questions": []
+    }
+  ]
+}
