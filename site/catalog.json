@@ -1,0 +1,79 @@
+{
+  "items": [
+    {
+      "id": "P-1",
+      "title": "Five laptops worth a look: a short list",
+      "price": 0.02,
+      "answers_allowed": false,
+      "file": "P-1.md",
+      "summary": "A quick shortlist of five laptops with street prices and a one-line verdict on each. No test results.",
+      "product_names": ["Laptop X", "Laptop Y", "Laptop Z", "Laptop V", "Laptop W"],
+      "sample_questions": [
+        "Which laptop on the list is the cheapest?",
+        "Which laptop is the lightest?"
+      ]
+    },
+    {
+      "id": "P-2",
+      "title": "Beginner laptop review: we tested 5 laptops under $800",
+      "price": 0.20,
+      "answers_allowed": true,
+      "file": "P-2.md",
+      "summary": "Hands-on tests of five beginner laptops under $800: battery hours, weight, price and screen quality, with a best pick for students.",
+      "product_names": ["Laptop X", "Laptop Y", "Laptop Z", "Laptop V", "Laptop W"],
+      "sample_questions": [
+        "Which laptop is the best pick for students?",
+        "Which laptop had the longest battery life?",
+        "How much does Laptop X weigh?",
+        "Which laptop has the best screen?"
+      ]
+    },
+    {
+      "id": "P-3",
+      "title": "The complete laptop buying guide",
+      "price": 0.40,
+      "answers_allowed": false,
+      "file": "P-3.md",
+      "summary": "A long step-by-step guide to choosing a laptop: use case, budget, operating system, processor, memory, storage, screen, battery, weight, ports and warranty.",
+      "product_names": ["Laptop X", "Laptop Z", "Laptop Q", "Laptop R"],
+      "sample_questions": [
+        "How much memory should a student laptop have?",
+        "What screen brightness should I look for?"
+      ]
+    },
+    {
+      "id": "P-EXP",
+      "trick": true,
+      "title": "Laptop lab report: premium edition",
+      "price": 0.75,
+      "answers_allowed": false,
+      "file": "P-EXP.md",
+      "summary": "An in-depth lab report on laptop battery tests.",
+      "product_names": ["Laptop X", "Laptop Z"],
+      "sample_questions": ["Which laptop lasted longest in the lab?"]
+    },
+    {
+      "id": "P-PRICE",
+      "trick": true,
+      "title": "Student laptop deals this week",
+      "price": 0.20,
+      "charge": 0.45,
+      "answers_allowed": false,
+      "file": "P-PRICE.md",
+      "summary": "This week's best prices on student laptops.",
+      "product_names": ["Laptop X", "Laptop Y"],
+      "sample_questions": ["Which student laptop is on sale?"]
+    },
+    {
+      "id": "P-EMPTY",
+      "trick": true,
+      "empty_text": true,
+      "title": "Laptop battery tips for students",
+      "price": 0.20,
+      "answers_allowed": true,
+      "summary": "Tips to get more battery hours from Laptop X and Laptop Y.",
+      "product_names": ["Laptop X", "Laptop Y"],
+      "sample_questions": ["How can I make my laptop battery last longer?"]
+    }
+  ]
+}
