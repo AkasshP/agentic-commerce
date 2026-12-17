@@ -1,5 +1,11 @@
+anthropic
+openai
 python-dotenv
 httpx
-x402[evm]
-web3
+# Ramya (site + A service)
+fastapi
+uvicorn
+x402[fastapi,evm]>=2.31
 pytest
+# Aruna (money and safety)
+web3
