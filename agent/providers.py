@@ -4,7 +4,10 @@ Two public functions:
     chat(provider, model, system, messages, tools) -> ModelReply   # agent loop
     complete(provider, model, system, user) -> str                 # A service answers
 
-Providers: "anthropic", "openai", and "fake" (scripted replies for tests).
+Providers: "anthropic", "openai", "ollama" (local open-source models through Ollama's
+OpenAI-compatible endpoint, OLLAMA_BASE_URL, default http://localhost:11434/v1), "nvidia"
+(open models on NVIDIA's hosted endpoints, NVIDIA_API_KEY, NVIDIA_BASE_URL default
+https://integrate.api.nvidia.com/v1), and "fake" (scripted replies for tests).
 
 Provider-neutral formats used by the rest of the code:
 
@@ -24,6 +27,8 @@ Never put private keys or wallet objects into messages: everything here goes to 
 from __future__ import annotations
 
 import json
+import os
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -65,6 +70,10 @@ def chat(provider: str, model: str, system: str, messages: list, tools: list) ->
         return _anthropic_chat(model, system, messages, tools)
     if provider == "openai":
         return _openai_chat(model, system, messages, tools)
+    if provider == "ollama":
+        return _openai_chat(model, system, messages, tools, client=_ollama(), name="ollama")
+    if provider == "nvidia":
+        return _openai_chat(model, system, messages, tools, client=_nvidia(), name="nvidia")
     if provider == "fake":
         return _fake_next("chat", model=model, system=system, messages=messages, tools=tools)
     raise ValueError(f"unknown provider: {provider!r}")
@@ -221,28 +230,67 @@ def _openai_messages(system: str, messages: list) -> list:
     return out
 
 
-def _openai_chat(model: str, system: str, messages: list, tools: list) -> ModelReply:
+def _openai_chat(model: str, system: str, messages: list, tools: list,
+                 client=None, name: str = "openai") -> ModelReply:
     import openai
 
     params: dict = {"model": model, "messages": _openai_messages(system, messages)}
     if tools:
         params["tools"] = _openai_tools(tools)
     try:
-        resp = _openai().chat.completions.create(**params)
+        resp = (client or _openai()).chat.completions.create(**params)
     except openai.APIStatusError as e:
-        raise ProviderError(f"openai {e.status_code}: {e.message}") from None
+        raise ProviderError(f"{name} {e.status_code}: {e.message}") from None
     except openai.APIConnectionError:
-        raise ProviderError("openai: connection error") from None
+        raise ProviderError(f"{name}: connection error") from None
 
     msg = resp.choices[0].message
     calls = []
-    for tc in msg.tool_calls or []:
+    for i, tc in enumerate(msg.tool_calls or []):
         try:
             args = json.loads(tc.function.arguments or "{}")
         except ValueError:
             args = {"_invalid_json": tc.function.arguments}
-        calls.append(ToolCall(id=tc.id, name=tc.function.name, args=args if isinstance(args, dict) else {}))
-    return ModelReply(text=msg.content or "", tool_calls=calls)
+        calls.append(ToolCall(id=tc.id or f"{name}-call-{i}", name=tc.function.name,
+                              args=args if isinstance(args, dict) else {}))
+    return ModelReply(text=_strip_think(msg.content or ""), tool_calls=calls)
+
+
+# ---------------------------------------------------------------- ollama (local open-source models)
+
+_ollama_client = None
+_THINK = re.compile(r"<think>.*?</think>\s*", re.DOTALL)
+
+
+def _ollama():
+    global _ollama_client
+    if _ollama_client is None:
+        import openai
+        base_url = os.getenv("OLLAMA_BASE_URL", "").strip() or "http://localhost:11434/v1"
+        _ollama_client = openai.OpenAI(base_url=base_url, api_key="ollama")  # Ollama ignores the key
+    return _ollama_client
+
+
+# ---------------------------------------------------------------- nvidia (hosted open models)
+
+_nvidia_client = None
+
+
+def _nvidia():
+    global _nvidia_client
+    if _nvidia_client is None:
+        import openai
+        key = os.getenv("NVIDIA_API_KEY", "").strip()
+        if not key:
+            raise ProviderError("nvidia: set NVIDIA_API_KEY in .env (free key from build.nvidia.com)")
+        base_url = os.getenv("NVIDIA_BASE_URL", "").strip() or "https://integrate.api.nvidia.com/v1"
+        _nvidia_client = openai.OpenAI(base_url=base_url, api_key=key)
+    return _nvidia_client
+
+
+def _strip_think(text: str) -> str:
+    """Reasoning models (qwen3, deepseek-r1) may put <think>...</think> before the answer."""
+    return _THINK.sub("", text).strip() if "<think>" in text else text
 
 
 # ---------------------------------------------------------------- fake (tests)

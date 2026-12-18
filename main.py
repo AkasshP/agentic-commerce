@@ -21,6 +21,7 @@ from dotenv import load_dotenv
 
 import config
 from agent import loop, tools
+from logkit import log_event
 
 TASK_A = ("Find a paid review of beginner laptops under $800 (search for 'beginner laptop review'). "
           "Tell me the best pick for a student and its battery life. If the article allows it, "
@@ -97,9 +98,20 @@ def print_report(run_id: str, results: list) -> None:
 def run_one(role: str, task: str, settings: dict, run_id: str) -> dict:
     provider, model = settings[role]
     print(f"\n=== Agent {role} ({provider} / {model}) run {run_id} ===")
+    log_event(run_id, role, "agent_start", {"provider": provider, "model": model, "task": task},
+              {"address": wallet_address(role)})
     result = loop.run_agent(role, task, config.BUDGET_PER_TASK, provider, model, run_id)
+    log_event(run_id, role, "agent_end", {}, {"status": result.get("status")})
     print_result(result)
     return result
+
+
+def wallet_address(role: str) -> str | None:
+    """Public address only (for the dashboard); the key stays inside wallet.py."""
+    try:
+        return tools.wallet_mod.Wallet(f"AGENT_{role}_PRIVATE_KEY").address
+    except Exception:
+        return None
 
 
 def cmd_demo() -> int:

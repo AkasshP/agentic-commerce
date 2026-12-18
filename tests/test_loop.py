@@ -417,6 +417,7 @@ def app(env, monkeypatch):
     monkeypatch.setattr(env.providers, "chat", lambda provider, *a: real_chat(
         "fake" if provider == "fake-b" else provider, *a))
     import main
+    monkeypatch.setattr(main, "load_dotenv", lambda *a, **k: None)   # never read the developer's real .env
     env.main = main
     return env
 
@@ -438,6 +439,39 @@ def test_refuses_when_both_agents_use_the_same_provider(app, monkeypatch, capsys
     assert app.main.main(["demo"]) == 2
     assert "different AI providers" in capsys.readouterr().err
     assert app.providers.fake_calls == []
+
+
+def test_ollama_provider_uses_openai_format_and_strips_think(env, monkeypatch):
+    seen = {}
+
+    class Msg:
+        content = "<think>plan the call</think>\nSearching now."
+        tool_calls = [type("TC", (), {"id": None, "function": type("F", (), {
+            "name": "search", "arguments": '{"q": "laptop"}'})()})()]
+
+    class Client:
+        class chat:
+            class completions:
+                @staticmethod
+                def create(**params):
+                    seen.update(params)
+                    return type("R", (), {"choices": [type("C", (), {"message": Msg()})()]})()
+
+    monkeypatch.setattr(env.providers, "_ollama", lambda: Client())
+    reply = env.providers.chat("ollama", "qwen3:8b", "sys", [{"role": "user", "content": "hi"}],
+                               [{"name": "search", "description": "d", "parameters": {"type": "object"}}])
+    assert reply.text == "Searching now."
+    assert reply.tool_calls[0].name == "search" and reply.tool_calls[0].args == {"q": "laptop"}
+    assert reply.tool_calls[0].id                              # Ollama may omit ids; we fill one in
+    assert seen["model"] == "qwen3:8b" and seen["messages"][0] == {"role": "system", "content": "sys"}
+    assert seen["tools"][0]["function"]["name"] == "search"
+
+
+def test_nvidia_provider_needs_a_key(env, monkeypatch):
+    monkeypatch.delenv("NVIDIA_API_KEY", raising=False)
+    monkeypatch.setattr(env.providers, "_nvidia_client", None)
+    with pytest.raises(env.providers.ProviderError, match="NVIDIA_API_KEY"):
+        env.providers.chat("nvidia", "nvidia/nemotron-3.5-lightning-30b-a3b", "", [{"role": "user", "content": "hi"}], [])
 
 
 def test_refuses_when_settings_are_missing(app, monkeypatch, capsys):
@@ -578,3 +612,37 @@ def test_trials_fail_on_unverified_payment(app):
     app.world.bad_tx.add("0xbad")
     import run_trials
     assert run_trials.failure_code(result, 0.50) == "NOT_PAID"
+
+
+# ---------------------------------------------------------------- dashboard.py
+
+def test_dashboard_state_works_out_starting_balances(env, monkeypatch):
+    import dashboard
+    a, b, site = "0x" + "a1" * 20, "0x" + "b2" * 20, "0x" + "c3" * 20
+    lines = [
+        {"ts": "t1", "run_id": "r", "agent": "A", "tool": "agent_start", "args": {"provider": "nvidia", "model": "m"},
+         "result": {"address": a}, "tx": None},
+        {"ts": "t2", "run_id": "r", "agent": "A", "tool": "propose_purchase", "args": {"id": "P-2"},
+         "result": {"status": "bought", "receipt": {"tx_hash": "0x1", "payer": a, "pay_to": site, "amount": 0.2}}, "tx": "0x1"},
+        {"ts": "t3", "run_id": "r", "agent": "B", "tool": "agent_start", "args": {"provider": "ollama", "model": "n"},
+         "result": {"address": b}, "tx": None},
+        {"ts": "t4", "run_id": "r", "agent": "B", "tool": "propose_purchase", "args": {"id": "R-1"},
+         "result": {"status": "bought", "receipt": {"tx_hash": "0x2", "payer": b, "pay_to": a, "amount": 0.1}}, "tx": "0x2"},
+        {"ts": "t5", "run_id": "r", "agent": "A", "tool": "agent_end", "args": {}, "result": {"status": "finished"}, "tx": None},
+    ]
+    monkeypatch.setattr(dashboard, "read_log", lambda run_id=None: lines)
+    monkeypatch.setattr(dashboard, "site_address", lambda: site)
+    monkeypatch.setattr(dashboard, "usdc_balance", lambda addr: {a: 4.9, b: 0.9, site: 0.2}[addr])
+    s = dashboard.build_state("r")
+    assert s["balances"]["A"]["start"] == 5.0 and s["balances"]["B"]["start"] == 1.0
+    assert s["balances"]["site"]["start"] == 0.0
+    assert s["agents"]["A"]["status"] == "finished" and s["agents"]["B"]["status"] == "running"
+    assert s["finished"] is False and len(s["receipts"]) == 2
+
+
+def test_report_ignores_dashboard_events(env, monkeypatch):
+    import report
+    lines = [{"ts": "t", "run_id": "r", "agent": "A", "tool": t, "args": {}, "result": {"text": "x"}, "tx": None}
+             for t in ("agent_start", "say", "agent_end")]
+    monkeypatch.setattr(report, "read_log", lambda run_id=None: lines)
+    assert report.collect("r")["agents"] == []

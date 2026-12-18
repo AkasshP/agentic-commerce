@@ -12,6 +12,16 @@ Each person writes only their own section.
   for example `anthropic` for A and `openai` for B.
 - `ANTHROPIC_API_KEY` and `OPENAI_API_KEY`.
 
+**Free open-model option.** No paid keys needed: put A on NVIDIA's hosted endpoints and B on a local
+Ollama model (two different providers, as section 2 requires):
+- A: `AGENT_A_PROVIDER=nvidia`, `AGENT_A_MODEL=nvidia/nemotron-3.5-lightning-30b-a3b`, and `NVIDIA_API_KEY`
+  (free key from build.nvidia.com).
+- B: install [Ollama](https://ollama.com), `ollama pull llama3.1:8b`, then `AGENT_B_PROVIDER=ollama`,
+  `AGENT_B_MODEL=llama3.1:8b`.
+
+Optional `NVIDIA_BASE_URL` / `OLLAMA_BASE_URL` override the default endpoints. Wallets and test USDC are
+still needed: payments are real.
+
 **Run** (start the paywall site first: `uvicorn site.app:app --port 8000`):
 
 | Command | What it does |
@@ -20,6 +30,7 @@ Each person writes only their own section.
 | `python main.py agent A --task "..."` | Runs one agent (A or B). |
 | `python report.py [run_id]` | Report for a run (default: the latest): receipts with explorer links, on-chain check, P&L, questions and redirects. |
 | `python run_trials.py` | 5 rounds of A then B. Prints `Agent A: x/5 passed` and saves `runs/trials.md`. A's purchase needs a `y` each round. |
+| `python dashboard.py` | Live dashboard at http://localhost:8090: wallet balances (start, now, change), each agent's steps, the B→A Q&A as a chat, and payments with explorer links. Reads only `runs/log.jsonl` and public balances. |
 | `pytest tests/test_loop.py` | Offline tests for the loop, main, report and trials. No network and no money. |
 
 **Limits enforced around the model:** 0.50 USDC per task, 15 tool calls per run, human approval over 0.10.
