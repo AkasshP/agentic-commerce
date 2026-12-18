@@ -24,11 +24,59 @@ def fake_model(provider, model, system, user):
                                  "max_budget": 0.5},
                            "B": {"name": "Asker", "goal": "Get 3 laptop facts", "search_queries": ["laptop"],
                                  "max_budget": 0.3}})
-    if "Pick which articles" in system:
-        return '{"buy": ["P-2", "P-777", "P-1"], "why": "P-2 is the tested review"}'
     if "Pick the ONE question" in system:
         return user.splitlines()[-1]
     raise AssertionError(system)
+
+
+def _call(name, **args):
+    return (name, args)
+
+
+# What each agent's model does in each phase (the phase is known from the tools it is offered).
+SCRIPTS = {
+    "search": [_call("search_articles", query="laptop", max_price=0.5), _call("get_preview", id="P-2"),
+               _call("done_searching", summary="P-2 is a tested review")],
+    "choose": [_call("choose_articles", ids=["P-2", "P-777", "P-1"], why="P-2 is the tested review")],
+    "buy": [_call("propose_purchase", id="P-2", price=0.20), _call("done_buying", summary="bought P-2")],
+    "publish": [_call("start_answer_service", id="P-2", price=0.10)],
+    "b_pass": [_call("search_articles", query="laptop", max_price=0.3), _call("get_preview", id="R-1"),
+               _call("propose_purchase", id="R-1", price=0.10)],
+}
+
+
+def phase_of(names: set) -> str:
+    for done, phase in (("done_searching", "search"), ("choose_articles", "choose"), ("done_buying", "buy")):
+        if done in names:
+            return phase
+    if "start_answer_service" in names:
+        return "publish"
+    if names == {"finish"}:
+        return "finish"
+    return "b_pass"
+
+
+class FakeChat:
+    """A scripted model: in each phase it calls the tools in SCRIPTS, one per reply."""
+
+    def __init__(self):
+        self.scripts = {k: list(v) for k, v in SCRIPTS.items()}
+        self.seen: list = []          # (phase, messages) the model was sent
+
+    def __call__(self, provider, model, system, messages, tools):
+        from agent.providers import ModelReply, ToolCall
+        phase = phase_of({t["name"] for t in tools})
+        self.seen.append((phase, json.dumps([m.get("content") for m in messages], default=str)))
+        turn = sum(1 for m in messages if m["role"] == "assistant")
+        if phase == "finish":
+            facts = messages[0]["content"].split("facts): ", 1)[1]
+            plan = [("finish", {"summary": facts})]
+        else:
+            plan = self.scripts[phase]
+        if turn >= len(plan):
+            return ModelReply(text="done", tool_calls=[])
+        name, args = plan[turn]
+        return ModelReply(text=f"calling {name}", tool_calls=[ToolCall(id=f"c{turn}", name=name, args=args)])
 
 
 @pytest.fixture
@@ -55,7 +103,7 @@ def o(env, monkeypatch):
     book = approvals.Book()
     monkeypatch.setattr(approvals, "BOOK", book)                 # the one tools.py waits on
     orc = orchestrator.Orchestrator(book=book, settings={"A": ("fake", "a"), "B": ("fake", "b")},
-                                    complete_fn=fake_model)
+                                    complete_fn=fake_model, chat_fn=FakeChat())
     monkeypatch.setattr(orchestrator, "ORCH", orc)
     env.orc, env.http, env.mod = orc, TestClient(orchestrator.app), orchestrator
     responses = []
@@ -309,3 +357,89 @@ def test_report_has_names_wallets_qa_redirects_pnl_and_sentence(o):
 def test_report_route_waits_for_the_report_phase(o):
     o.http.post("/api/agents", json={"task": "t", "budget": 0.5})
     assert o.http.get("/api/report").status_code == 409
+
+
+# ---------------------------------------------------------------- agent-driven phases
+
+def _to_choose(o):
+    o.http.post("/api/agents", json={"task": "best student laptop", "budget": 0.5})
+    step(o, "/api/start-search")
+    return step(o)
+
+
+def test_the_model_decides_the_search(o):
+    o.orc.chat.scripts["search"] = [_call("search_articles", query="student laptop", max_price=0.5),
+                                    _call("done_searching", summary="one search was enough")]
+    o.http.post("/api/agents", json={"task": "t", "budget": 0.5})
+    s = step(o, "/api/start-search")
+    log = [json.loads(line) for line in open(o.tmp / "runs" / "log.jsonl")]
+    calls = [l["tool"] for l in log if l["run_id"] == o.orc.run_id and l["agent"] == "A"]
+    assert calls.count("search_articles") == 1 and "get_preview" not in calls   # only what the model asked
+    assert "decide" in calls and "one search was enough" in s["message"]
+    q = [l for l in log if l["tool"] == "search_articles"][-1]["args"]["query"]
+    assert q == "student laptop"
+
+
+def test_model_cannot_buy_what_it_did_not_choose(o):
+    o.orc.chat.scripts["buy"] = [_call("propose_purchase", id="P-3", price=0.40),
+                                 _call("propose_purchase", id="P-2", price=0.20),
+                                 _call("done_buying", summary="ok")]
+    _to_choose(o)
+    o.http.post("/api/next")
+    approve_pending(o)
+    o.orc.wait()
+    s = o.http.get("/api/control").json()
+    assert [b["id"] for b in s["bought"]] == ["P-2"] and [p[2] for p in o.world.payments] == [0.20]
+
+
+def test_denied_purchase_is_not_retried_by_the_model(o):
+    o.orc.chat.scripts["buy"] = [_call("propose_purchase", id="P-2", price=0.20),
+                                 _call("propose_purchase", id="P-2", price=0.20),
+                                 _call("done_buying", summary="refused")]
+    _to_choose(o)
+    o.http.post("/api/next")
+    approve_pending(o, approve=False)
+    o.orc.wait()
+    s = o.http.get("/api/control").json()
+    assert s["status"] == "error" and o.world.payments == [] and o.http.get("/api/control").json()["approvals"] == []
+
+
+def test_agent_b_cannot_buy_an_article_in_the_pass_phase(o):
+    o.orc.chat.scripts["b_pass"] = [_call("search_articles", query="laptop", max_price=0.3),
+                                    _call("propose_purchase", id="P-2", price=0.20),
+                                    _call("propose_purchase", id="R-1", price=0.10)]
+    _to_choose(o)
+    o.http.post("/api/next")
+    approve_pending(o)
+    o.orc.wait()
+    for _ in range(3):
+        s = step(o)
+    assert s["phase"] == "B_PASS" and s["has_pass"]
+    assert [p[1:3] for p in o.world.payments] == [(SITE_PAY_TO, 0.20), (A_ADDRESS, 0.10)]
+
+
+def test_model_never_sees_article_text_or_pass_token(o):
+    test_full_run_through_every_phase(o)
+    sent = " ".join(m for _, m in o.orc.chat.seen)
+    assert "<stored by Python" in sent
+    assert o.world.articles["P-2"][:60] not in sent and o.orc._pass_token not in sent
+    hidden = o.mod.Orchestrator._for_model({"status": "bought", "pass_token": "secret-token", "text": "abc"})
+    assert "secret-token" not in json.dumps(hidden) and "abc" not in json.dumps(hidden)
+
+
+def test_failed_phase_can_be_retried(o):
+    o.orc.chat.scripts["search"] = []          # the model only talks: no search
+    o.http.post("/api/agents", json={"task": "t", "budget": 0.5})
+    s = step(o, "/api/start-search")
+    assert s["status"] == "error" and s["phase"] == "SEARCH"
+    o.orc.chat.scripts["search"] = list(SCRIPTS["search"])
+    s = step(o)                                # Next on an error = Retry
+    assert s["status"] == "paused" and s["phase"] == "SEARCH" and s["found"]
+
+
+def test_agents_write_their_own_finish(o):
+    test_full_run_through_every_phase(o)
+    log = [json.loads(line) for line in open(o.tmp / "runs" / "log.jsonl")]
+    fin = [l for l in log if l["tool"] == "finish" and l["run_id"] == o.orc.run_id]
+    assert {l["agent"] for l in fin} == {"A", "B"} and all(l["result"].get("status") == "finished" for l in fin)
+

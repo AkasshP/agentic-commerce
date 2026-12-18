@@ -35,12 +35,26 @@ PHASES = ["CREATED", "SEARCH", "CHOOSE", "APPROVAL", "PAY", "INDEX", "PUBLISH", 
 STEP_OF = {"CREATED": 1, "SEARCH": 1, "CHOOSE": 1, "APPROVAL": 2, "PAY": 2, "INDEX": 3, "PUBLISH": 3,
            "B_PASS": 4, "QUESTIONS": 5, "REPORT": 6, "DONE": 6}
 PASS_PRICE = 0.10
-MAX_PREVIEWS = 4
 
-CHOOSE_SYSTEM = """You are Agent A. Pick which articles to buy for the user's task. You may pick
-more than one, but the total price must stay within the budget, and only articles with
-answers_allowed true can be resold as answers. Reply with JSON only:
-{"buy": ["<id>", ...], "why": "<one sentence>"}"""
+# Agent-driven phases: tool calls each phase may make (all still count toward the 15 per run).
+SEARCH_CALLS, CHOOSE_CALLS, PUBLISH_CALLS, B_PASS_CALLS, FINISH_CALLS = 6, 2, 2, 5, 2
+MAX_TURNS = 8        # model replies per phase
+MAX_NUDGES = 2       # text-only replies before the phase gives up
+SAY_LOG_CHARS = 300
+
+PHASE_RULES = """Rules: you cannot pay directly; propose_purchase asks Python, which checks the budget and
+rules and may ask a human. Only items returned by search_articles can be bought. Stay within budget.
+Never paste article text."""
+SEARCH_TEXT = ("search OUR catalog for articles that fit the task (try different words if needed) and "
+               "preview the promising ones to see their summary and whether answers may be resold.")
+CHOOSE_TEXT = ("choose which articles to buy. You may pick more than one if the total fits the budget. Only "
+               "articles with answers_allowed true can be resold as answers. Preview first if unsure.")
+BUY_TEXT = "buy the articles you chose with propose_purchase. If a purchase is refused, do not retry it."
+PUBLISH_TEXT = "open your answer service with start_answer_service and a pass price you choose."
+B_PASS_TEXT = ("you need a few facts, not a whole article. Search, preview, and buy the cheapest answer pass "
+               "(kind \"pass\") that fits your goal with propose_purchase.")
+FINISH_TEXT = ("end your task with finish(summary): what you bought or sold and what it cost, using only "
+               "the amounts in the facts.")
 
 AUTO_QUESTION_SYSTEM = """You are Agent B. Pick the ONE question from the list that best serves your goal.
 Reply with the question text only."""
@@ -56,11 +70,12 @@ def _now_id(kind: str) -> str:
 
 class Orchestrator:
     def __init__(self, book: approvals.Book | None = None, settings: dict | None = None,
-                 complete_fn=None, embed_fn=None):
+                 complete_fn=None, embed_fn=None, chat_fn=None):
         self.book = book or approvals.BOOK
         self.book.on_change = self._on_card
         self._settings = settings
         self.complete = complete_fn or providers.complete
+        self.chat = chat_fn                       # None: providers.chat, looked up at call time
         self.embed = embed_fn
         self._lock = threading.RLock()
         self._worker: threading.Thread | None = None
@@ -135,13 +150,18 @@ class Orchestrator:
         with self._lock:
             if self.busy():
                 raise PhaseError("a phase is still running")
-            if self.status not in ("paused",):
+            if self.status not in ("paused", "error"):
                 raise PhaseError(f"cannot continue while {self.status}")
-            order = PHASES.index(self.phase)
-            target = {"CHOOSE": "APPROVAL", "APPROVAL": "INDEX", "PAY": "INDEX"}.get(self.phase) \
-                or PHASES[min(order + 1, len(PHASES) - 1)]
             if self.phase == "DONE":
                 raise PhaseError("the run is done; create agents for a new run")
+            if self.status == "error":    # Retry: run the failed phase again
+                target = {"PAY": "APPROVAL"}.get(self.phase, self.phase)
+                if target == "CREATED":
+                    raise PhaseError("create agents again")
+            else:
+                order = PHASES.index(self.phase)
+                target = {"CHOOSE": "APPROVAL", "APPROVAL": "INDEX", "PAY": "INDEX"}.get(self.phase) \
+                    or PHASES[min(order + 1, len(PHASES) - 1)]
             self.phase, self.status = target, "running"
             self._worker = threading.Thread(target=self._run_phase, args=(target,), daemon=True)
             self._worker.start()
@@ -191,45 +211,150 @@ class Orchestrator:
             log_event(self.run_id, role, "agent_end", {}, {"status": "stopped"})
         self.states = {}
 
+    # ------------------------------------------------------------ agent-driven phase loop
+    #
+    # In each phase the agent's own model decides which tools to call, through a tool loop like
+    # agent/loop.py. Python only limits WHICH tools a phase offers, how many calls it may make,
+    # and checks every call (rules.py, approval card, 402 lock, chain_check) exactly as before.
+
+    def _phase_system(self, role: str, phase_text: str, done_name: str) -> str:
+        agent = self.record["agents"][role]
+        return (f"You are {agent['name']}, Agent {role}. Your goal: {agent['goal']}\n"
+                f"{PHASE_RULES}\nThis phase: {phase_text}\n"
+                f"Use only the tools offered. When this phase is done, call {done_name}.")
+
+    def _agent_phase(self, role: str, phase_text: str, context: str, real: dict, local: dict,
+                     done_name: str, max_calls: int, max_turns: int = MAX_TURNS) -> dict:
+        """Run one phase as a tool loop. `real` maps an agent tool name to a guard(args) that may
+        return an error dict instead of calling it, and `local` maps a phase tool name to
+        (schema, handler). Ends when `done_name` returns without an error; returns that result."""
+        agent = self.record["agents"][role]
+        st = self._state(role)
+        schemas = [s for s in tools.schemas(role) if s["name"] in real] + [s for s, _ in local.values()]
+        messages: list = [{"role": "user", "content": context}]
+        system = self._phase_system(role, phase_text, done_name)
+        calls = nudges = 0
+        chat = self.chat or providers.chat
+        for _ in range(max_turns):
+            reply = chat(agent["provider"], agent["model"], system, messages, schemas)
+            messages.append({"role": "assistant", "reply": reply})
+            if reply.text.strip():
+                log_event(self.run_id, role, "say", {}, {"text": reply.text.strip()[:SAY_LOG_CHARS]})
+            if not reply.tool_calls:
+                if nudges >= MAX_NUDGES:
+                    break
+                nudges += 1
+                messages.append({"role": "user", "content": f"Use the tools. When done, call {done_name}."})
+                continue
+            for call in reply.tool_calls:
+                result, done = self._phase_call(role, st, call, real, local, calls, max_calls, done_name)
+                if call.name in real:
+                    calls += 1
+                messages.append({"role": "tool", "tool_call_id": call.id, "content": result})
+                if done:
+                    return result
+                if result.get("error") == "TOOL_LIMIT":
+                    raise PhaseError(f"Agent {role} hit the {config.MAX_TOOL_CALLS}-call limit")
+        raise PhaseError(f"{agent['name']} did not call {done_name}; press Retry to let it try again")
+
+    def _phase_call(self, role, st, call, real, local, calls, max_calls, done_name):
+        args = dict(call.args or {})
+        if call.name in local:
+            _, handler = local[call.name]
+            result = handler(args)
+            if call.name not in tools.TOOLS_A + tools.TOOLS_B:   # agent tools log themselves
+                log_event(self.run_id, role, "decide", {"tool": call.name, **args}, result)
+        elif call.name in real:
+            if calls >= max_calls:
+                result = {"error": "PHASE_LIMIT", "detail": f"no more tool calls this phase; call {done_name}"}
+            else:
+                guard = real[call.name]
+                result = (guard(args) if guard else None) or self._call(role, call.name, args)
+                result = self._for_model(result)
+        else:
+            result = {"error": "UNKNOWN_TOOL", "detail": f"{call.name} is not offered in this phase"}
+        return result, call.name == done_name and "error" not in result
+
+    @staticmethod
+    def _for_model(result: dict) -> dict:
+        """Article text and pass tokens stay in Python (kept in tools' run state); the model only
+        needs to know the purchase worked."""
+        out = dict(result)
+        if "text" in out:
+            out["text"] = f"<stored by Python for indexing, {len(result['text'])} characters>"
+        if "pass_token" in out:
+            out["pass_token"] = "<kept by Python>"
+        return out
+
+    @staticmethod
+    def _local(name: str, description: str, props: dict, required: list, handler) -> tuple:
+        schema = {"name": name, "description": description,
+                  "parameters": {"type": "object", "properties": props, "required": required}}
+        return name, (schema, handler)
+
     # ------------------------------------------------------------ phases
+
+    def _refresh_found(self) -> None:
+        st = self._state("A")
+        previews = tools.previews_seen(st)
+        found = []
+        for item_id, item in st.seen.items():
+            if item.get("kind", "article") != "article":
+                continue
+            p = previews.get(item_id, {})
+            found.append({"id": item_id, "title": p.get("title") or item.get("title"),
+                          "price": float(item.get("price", 0)),
+                          "answers_allowed": p.get("answers_allowed", item.get("answers_allowed")),
+                          "summary": p.get("summary"), "previewed": item_id in previews})
+        self.found = found
 
     def _phase_search(self) -> None:
         a = self.record["agents"]["A"]
-        found: dict = {}
-        for query in a["search_queries"]:
-            r = self._call("A", "search_articles", {"query": query, "max_price": a["max_budget"]})
-            for item in r.get("items", []):
-                found.setdefault(item["id"], item)
-        articles = [i for i in found.values() if i.get("kind", "article") == "article"]
-        for item in articles[:MAX_PREVIEWS]:
-            p = self._call("A", "get_preview", {"id": item["id"]})
-            if "error" not in p:
-                item.update({k: p.get(k) for k in ("summary", "answers_allowed") if k in p})
-        self.found = [{k: i.get(k) for k in ("id", "title", "price", "answers_allowed", "summary")}
-                      for i in articles]
-        self._say(f"Found {len(self.found)} article(s) in our catalog. Next: Agent A chooses.")
+        context = (f"Task: {self.record['task']}\nBudget: {a['max_budget']:.2f} USDC\n"
+                   f"Suggested searches: {', '.join(a['search_queries'])}")
+        notes = {}
+        local = dict([self._local(
+            "done_searching", "End the search phase once you know which articles are worth considering.",
+            {"summary": {"type": "string", "description": "One sentence on what you found"}}, ["summary"],
+            lambda args: notes.update(summary=str(args.get("summary", ""))[:240]) or {"status": "ok"})])
+        self._agent_phase("A", SEARCH_TEXT, context, {"search_articles": None, "get_preview": None}, local,
+                          "done_searching", max_calls=SEARCH_CALLS)
+        self._refresh_found()
+        if not self.found:
+            raise PhaseError("Agent A's search found no article; press Retry")
+        self._say(f"Agent A found {len(self.found)} article(s): {notes.get('summary', '')} Next: Agent A chooses.")
 
     def _phase_choose(self) -> None:
         a = self.record["agents"]["A"]
+        self._refresh_found()
         if not self.found:
             raise PhaseError("search found nothing to buy")
-        user = (f"Task: {self.record['task']}\nBudget: {a['max_budget']:.2f} USDC\nArticles:\n"
-                + json.dumps(self.found, indent=1))
-        picked, why = [], ""
-        try:
-            data = registry._first_json(self.complete(a["provider"], a["model"], CHOOSE_SYSTEM, user))
-            picked = [str(x) for x in data.get("buy", []) if isinstance(x, (str, int))]
-            why = " ".join(str(data.get("why", "")).split())[:240]
-        except Exception as e:
-            why = f"model reply unusable ({type(e).__name__}); cheapest resellable articles chosen"
-        self.chosen = self._validate_choice(picked, a["max_budget"])
-        if not self.chosen:
-            self.chosen = self._validate_choice([i["id"] for i in sorted(self.found, key=lambda i: i["price"])],
-                                                a["max_budget"])
-            why = why or "cheapest resellable articles within budget"
-        if not self.chosen:
-            raise PhaseError("no article that allows answers fits the budget")
-        self.choose_why = why
+        picked = {}
+
+        def choose(args):
+            ids = [str(x) for x in (args.get("ids") or []) if isinstance(x, (str, int))]
+            chosen = self._validate_choice(ids, a["max_budget"])
+            if not chosen:
+                return {"error": "BAD_CHOICE", "detail": "pick ids from the list that are previewed, have "
+                        f"answers_allowed true and fit {a['max_budget']:.2f} USDC in total"}
+            picked.update(chosen=chosen, why=" ".join(str(args.get("why", "")).split())[:240])
+            return {"status": "ok", "chosen": [c["id"] for c in chosen]}
+
+        local = dict([self._local(
+            "choose_articles", "Choose which articles to buy. Total price must fit the budget.",
+            {"ids": {"type": "array", "items": {"type": "string"}}, "why": {"type": "string"}},
+            ["ids", "why"], choose)])
+
+        def preview_guard(args):
+            return None if any(i["id"] == args.get("id") for i in self.found) else \
+                {"error": "NOT_FOUND", "detail": "preview only articles from the list"}
+
+        context = (f"Task: {self.record['task']}\nBudget: {a['max_budget']:.2f} USDC\nArticles you found:\n"
+                   + json.dumps(self.found, indent=1))
+        self._agent_phase("A", CHOOSE_TEXT, context, {"get_preview": preview_guard}, local,
+                          "choose_articles", max_calls=CHOOSE_CALLS)
+        self._refresh_found()
+        self.chosen, self.choose_why = picked["chosen"], picked["why"]
         ids = ", ".join(f"{c['id']} ({c['price']:.2f})" for c in self.chosen)
         self._say(f"Agent A chose {ids}. Next: buy (approval needed over {config.APPROVAL_OVER:.2f}).")
 
@@ -249,19 +374,39 @@ class Orchestrator:
         return out
 
     def _phase_approval(self) -> None:
-        for item in self.chosen:
-            self.phase = "APPROVAL" if item["needs_approval"] else "PAY"
-            r = self._call("A", "propose_purchase", {"id": item["id"], "price": item["price"]})
+        chosen = {c["id"]: c for c in self.chosen}
+
+        def buy_guard(args):
+            item_id = str(args.get("id", ""))
+            if item_id not in chosen:
+                return {"error": "NOT_CHOSEN", "detail": f"buy only what you chose: {', '.join(chosen)}"}
+            tried = [b for b in self.bought if b["id"] == item_id]
+            if any(b["ok"] for b in tried):
+                return {"error": "ALREADY_BOUGHT", "detail": item_id}
+            if any(b.get("error") == "APPROVAL_DENIED" for b in tried):
+                return {"error": "APPROVAL_DENIED", "detail": "the human already said no to this item"}
+            self.phase = "APPROVAL" if chosen[item_id]["needs_approval"] else "PAY"
+            r = self._call("A", "propose_purchase", args)
             self.status = "running"
             if "error" in r:
-                self.bought.append({"id": item["id"], "ok": False, "error": r["error"], "tx": r.get("tx")})
+                self.bought.append({"id": item_id, "ok": False, "error": r["error"], "tx": r.get("tx")})
             else:
-                self.bought.append({"id": item["id"], "ok": True, "title": r.get("title", ""),
+                self.bought.append({"id": item_id, "ok": True, "title": r.get("title", ""),
                                     "price": r["price"], "tx": r["tx"]})
+            return r
+
+        local = dict([self._local(
+            "done_buying", "End the buying phase (after buying, or if a purchase was refused).",
+            {"summary": {"type": "string"}}, ["summary"], lambda args: {"status": "ok"})])
+        context = ("Buy the articles you chose, one propose_purchase per article at its listed price. "
+                   "Purchases over 0.10 USDC wait for a human. Chosen:\n" + json.dumps(self.chosen, indent=1))
+        self._agent_phase("A", BUY_TEXT, context, {"propose_purchase": buy_guard}, local, "done_buying",
+                          max_calls=len(chosen) + 1)
         self.phase = "PAY"
         ok = [b for b in self.bought if b["ok"]]
         if not ok:
-            raise PhaseError("nothing was bought: " + ", ".join(f"{b['id']} {b['error']}" for b in self.bought))
+            raise PhaseError("nothing was bought: " + (", ".join(f"{b['id']} {b['error']}" for b in self.bought)
+                                                       or "Agent A made no purchase"))
         self._say(f"Bought {', '.join(b['id'] for b in ok)}, verified on chain. Next: index the articles.")
 
     def rag_mode(self) -> str:
@@ -311,32 +456,56 @@ class Orchestrator:
         self._say(f"Indexed {len(ids)} article(s) into {len(idx['sections'])} sections. Next: publish the pass.")
 
     def _phase_publish(self) -> None:
+        ids = self.indexed["articles"]
         if self.indexed.get("mode") == "rag":
-            r = tools.start_rag_service(self._state("A"), self.indexed["articles"], PASS_PRICE, self._store_path())
+            def publish(args):
+                try:
+                    price = float(args.get("price"))
+                except (TypeError, ValueError):
+                    return {"error": "BAD_ARGS", "detail": "price must be a number"}
+                return tools.start_rag_service(self._state("A"), ids, price, self._store_path())
+            real = {}
+            local = dict([self._local(
+                "start_answer_service",
+                f"Sell 3-question answer passes over the articles you bought ({', '.join(ids)}). "
+                "Pass price between 0.01 and 0.15 USDC.",
+                {"price": {"type": "number", "description": "Pass price in USDC"}}, ["price"], publish)])
         else:
-            r = self._call("A", "start_answer_service", {"id": self.indexed["articles"][0], "price": PASS_PRICE})
-        if "error" in r:
-            raise PhaseError(f"{r['error']}: {r.get('detail', '')}")
+            real = {"start_answer_service": lambda args: None if args.get("id") == ids[0] else
+                    {"error": "NOT_INDEXED", "detail": f"sell answers about {ids[0]}"}}
+            local = {}
+        context = (f"You bought {', '.join(ids)}. Open your answer service so other agents can buy a pass. "
+                   f"Pick a pass price (0.01 to 0.15 USDC); cheaper than the article sells better.")
+        r = self._agent_phase("A", PUBLISH_TEXT, context, real, local, "start_answer_service",
+                              max_calls=PUBLISH_CALLS)
         self.offer = r["offer"]
         self._say(f"Agent A sells pass {self.offer['id']} over {len(self.offer.get('article_ids') or [1])} "
                   f"article(s) for {self.offer['price']:.2f} USDC. Next: Agent B buys it.")
 
     def _phase_b_pass(self) -> None:
         b = self.record["agents"]["B"]
-        r = self._call("B", "search_articles", {"query": b["search_queries"][0], "max_price": b["max_budget"]})
-        passes = [i for i in r.get("items", []) if i.get("kind") == "pass"]
-        if not passes:
-            raise PhaseError("Agent B found no answer pass (is Agent A's service running?)")
-        offer = passes[0]
-        self._call("B", "get_preview", {"id": offer["id"]})
-        r = self._call("B", "propose_purchase", {"id": offer["id"], "price": offer["price"]})
-        self.status = "running"
-        if "error" in r:
-            raise PhaseError(f"Agent B could not buy the pass: {r['error']}")
-        self._pass_token = r["pass_token"]
-        self.b_receipt = {"id": offer["id"], "price": r["price"], "tx": r["tx"]}
+        st = self._state("B")
+        got = {}
+
+        def buy_guard(args):
+            entry = st.seen.get(str(args.get("id", ""))) or {}
+            if entry.get("kind") != "pass":
+                return {"error": "NOT_A_PASS", "detail": "in this phase buy only an answer pass from search"}
+            r = self._call("B", "propose_purchase", args)
+            self.status = "running"
+            if "error" not in r:
+                got.update(r)
+            return r
+
+        context = (f"Task: {b['goal']}\nBudget: {b['max_budget']:.2f} USDC\n"
+                   f"Suggested searches: {', '.join(b['search_queries'])}")
+        self._agent_phase("B", B_PASS_TEXT, context,
+                          {"search_articles": None, "get_preview": None, "propose_purchase": buy_guard}, {},
+                          "propose_purchase", max_calls=B_PASS_CALLS)
+        self._pass_token = got["pass_token"]
+        self.b_receipt = {"id": got["id"], "price": got["price"], "tx": got["tx"]}
         self._load_recommended()
-        self._say(f"Agent B bought pass {offer['id']} for {r['price']:.2f} USDC. Next: ask questions.")
+        self._say(f"Agent B bought pass {got['id']} for {got['price']:.2f} USDC. Next: ask questions.")
 
     def _phase_questions(self) -> None:
         self._say("Ask Agent A up to 3 questions. A 4th question is redirected to the original. "
@@ -392,10 +561,21 @@ class Orchestrator:
     def _phase_report(self) -> None:
         for role in ("A", "B"):
             if role in self.states:
-                self._call(role, "finish", {"summary": self._summary(role)})
+                self._agent_finish(role)
         tools.stop_answer_service()
         self.report = self.build_report()
         self._say("Report ready. Next: finish the run.")
+
+    def _agent_finish(self, role: str) -> None:
+        """The agent writes its own summary with finish(); tools._finish rejects any amount or tx
+        that is not a receipt. If the model cannot finish, Python's summary is used."""
+        facts = self._summary(role)
+        try:
+            self._agent_phase(role, FINISH_TEXT, f"What happened (facts): {facts}", {"finish": None}, {},
+                              "finish", max_calls=FINISH_CALLS, max_turns=3)
+        except (PhaseError, providers.ProviderError):
+            if self._state(role).tool_calls < config.MAX_TOOL_CALLS:
+                self._call(role, "finish", {"summary": facts})
 
     def _summary(self, role: str) -> str:
         if role == "A":

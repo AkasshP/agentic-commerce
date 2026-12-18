@@ -18,7 +18,7 @@ import rules
 import wallet
 from logkit import log_path
 
-DASHBOARD_EVENTS = {"agent_start", "agent_end", "say"}   # logged for dashboard.py, not tool calls
+DASHBOARD_EVENTS = {"agent_start", "agent_end", "say", "decide"}   # logged for dashboard.py, not tool calls
 OWN_AGENT_SENTENCE = "Trade between two agents built by this team, on Base Sepolia testnet. Not a real market."
 
 

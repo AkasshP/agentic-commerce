@@ -409,6 +409,12 @@ function describe(e) {
   if (e.tool === "agent_start") return ["Started", `${a.name ? `<b>${esc(a.name)}</b> · ` : ""}${esc(a.task)}`, ""];
   if (e.tool === "agent_end") return ["Stopped", esc(r.status), ""];
   if (e.tool === "say") return ["Model", esc(r.text), "say"];
+  if (e.tool === "decide") {
+    const name = { done_searching: "Done searching", choose_articles: "Chose", done_buying: "Done buying" }[a.tool] || a.tool;
+    if (r.error) return [name, `<b>${esc(r.error)}</b> ${esc(r.detail)}`, "err"];
+    const body = a.tool === "choose_articles" ? `<b>${esc((r.chosen || []).join(", "))}</b> · ${esc(a.why)}` : esc(a.summary || "");
+    return [name, body, "service"];
+  }
   if (r.error) return [label(e.tool), `<b>${esc(r.error)}</b> ${esc(r.detail)}`, "err"];
   switch (e.tool) {
     case "search_articles": {
@@ -548,7 +554,8 @@ function renderControl(c) {
   sl.innerHTML = (c.busy && st !== "approval" ? `<span class="spinner"></span>` : "") + `<span>${esc(c.message)}</span>`;
   const free = !c.busy && st !== "approval";
   const canSearch = c.phase === "CREATED" && st === "paused";
-  const canNext = st === "paused" && c.phase && c.phase !== "CREATED" && c.phase !== "DONE";
+  const retry = st === "error" && !c.busy && c.phase && c.phase !== "CREATED" && c.phase !== "DONE";
+  const canNext = retry || (st === "paused" && c.phase && c.phase !== "CREATED" && c.phase !== "DONE");
   $("bCreate").disabled = !free;
   $("bSearch").disabled = !canSearch;
   $("bNext").disabled = !canNext;
@@ -556,7 +563,7 @@ function renderControl(c) {
   $("bCreate").className = !c.phase || c.phase === "DONE" || st === "error" ? "primary" : "";
   $("bSearch").className = canSearch ? "primary" : "";
   $("bNext").className = canNext ? "primary" : "";
-  $("bNext").textContent = canNext && NEXT_HINT[c.phase] ? NEXT_HINT[c.phase] + " ▸" : "Next ▸";
+  $("bNext").textContent = retry ? `Retry ${c.phase} ↻` : canNext && NEXT_HINT[c.phase] ? NEXT_HINT[c.phase] + " ▸" : "Next ▸";
   renderApproval((c.approvals || [])[0]);
   const canAsk = c.phase === "QUESTIONS" && st === "paused";
   $("askBox").classList.toggle("hidden", !canAsk && !asking);
