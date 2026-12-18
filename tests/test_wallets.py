@@ -55,8 +55,8 @@ def test_pool_runs_out(mods):
     wallets, _ = mods
     for i in range(4):
         wallets.assign(f"agent {i}")
-    with pytest.raises(wallets.WalletPoolError, match="no free wallet"):
-        wallets.assign("one too many")
+    with pytest.raises(wallets.WalletPoolError, match="no free wallet"):   # all 4 are in this run
+        wallets.assign("one too many", protect={f"agent {i}" for i in range(4)})
 
 
 def test_falls_back_to_the_two_original_keys(mods, monkeypatch):
@@ -114,3 +114,26 @@ def test_public_view_has_no_key_material(mods):
     assert "key_env" not in text and "PRIVATE" not in text and "_KEY" not in text
     for key in KEYS.values():
         assert key not in text and key[2:] not in text
+
+
+def test_new_run_takes_over_an_earlier_runs_wallets(mods, monkeypatch):
+    wallets, _ = mods
+    for name in list(KEYS)[2:]:
+        monkeypatch.delenv(name)                               # pool of 2, like the A/B fallback
+    old_a, old_b = wallets.assign("LaptopScout"), wallets.assign("FactGetter")
+    new_a = wallets.assign("BudgetBot", protect={"Asker"})
+    new_b = wallets.assign("Asker", protect={"BudgetBot"})
+    assert {new_a["key_env"], new_b["key_env"]} == {old_a["key_env"], old_b["key_env"]}
+    assert new_a["key_env"] != new_b["key_env"]               # the current pair never share
+    assert set(wallets.load()) == {"BudgetBot", "Asker"}
+    assert wallets.assign("BudgetBot", protect={"Asker"}) == new_a   # same agent, same wallet
+
+
+def test_registry_works_across_runs_with_new_names(mods, monkeypatch):
+    _, registry = mods
+    for name in list(KEYS)[2:]:
+        monkeypatch.delenv(name)
+    for a, b in [("Scout", "Asker"), ("BudgetBot", "FactGetter"), ("Third", "Fourth")]:
+        reply = json.dumps({"A": {"name": a}, "B": {"name": b}})
+        rec = registry.create_agents("t", 0.3, SETTINGS, complete_fn=lambda *x: reply)
+        assert rec["agents"]["A"]["address"] != rec["agents"]["B"]["address"]

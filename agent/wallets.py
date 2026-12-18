@@ -70,8 +70,12 @@ def _save(data: dict) -> None:
     os.replace(tmp, _path())
 
 
-def assign(agent_name: str) -> dict:
-    """{"address", "key_env"} for this agent: the same wallet every time, never one another agent has."""
+def assign(agent_name: str, protect: set | frozenset = frozenset()) -> dict:
+    """{"address", "key_env"} for this agent: the same wallet every time, never one another agent has.
+
+    protect: names of the other agents in the CURRENT run. When the pool is full, a wallet held by
+    an agent outside that set (an earlier run's agent) is taken over; protected agents keep theirs.
+    """
     name = agent_name.strip()
     if not name:
         raise WalletPoolError("agent name is empty")
@@ -85,8 +89,14 @@ def assign(agent_name: str) -> dict:
             taken = {v["key_env"] for n, v in data.items() if n != name}
             free = [e for e in envs if e not in taken]
             if not free:
-                raise WalletPoolError(f"no free wallet for {name!r}: set more of "
-                                      f"{', '.join(POOL_ENVS)} in .env")
+                keep = {n.strip() for n in protect} | {name}
+                held = [e for e in envs if not any(v["key_env"] == e for n, v in data.items() if n in keep)]
+                if not held:
+                    raise WalletPoolError(f"no free wallet for {name!r}: set more of "
+                                          f"{', '.join(POOL_ENVS)} in .env")
+                for old in [n for n, v in data.items() if v["key_env"] == held[0]]:
+                    del data[old]          # an earlier run's agent gives its wallet up
+                free = held
             mine = {"address": address_of(free[0]), "key_env": free[0]}
         data[name] = mine
         _save(data)

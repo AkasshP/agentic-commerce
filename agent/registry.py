@@ -107,7 +107,8 @@ def create_agents(task: str, budget, settings: dict, complete_fn=None) -> dict:
     briefs, drafted_by = draft_briefs(task, budget, *settings["A"], complete_fn=complete_fn)
     agents = {}
     for role in ("A", "B"):
-        wallet = wallets.assign(briefs[role]["name"])
+        others = {briefs[r]["name"] for r in ("A", "B") if r != role}
+        wallet = wallets.assign(briefs[role]["name"], protect=others)
         provider, model = settings[role]
         agents[role] = {"role": role, **briefs[role], "provider": provider, "model": model,
                         "address": wallet["address"], "key_env": wallet["key_env"]}

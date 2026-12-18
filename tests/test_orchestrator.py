@@ -48,7 +48,7 @@ def o(env, monkeypatch):
     from agent import approvals, wallets
     pool = iter([{"address": A_ADDRESS, "key_env": "AGENT_A_PRIVATE_KEY"},
                  {"address": B_ADDRESS, "key_env": "AGENT_B_PRIVATE_KEY"}])
-    monkeypatch.setattr(wallets, "assign", lambda name: next(pool))
+    monkeypatch.setattr(wallets, "assign", lambda name, protect=(): next(pool))
     import dashboard
     monkeypatch.setattr(dashboard, "usdc_balance", lambda addr: 1.0)
     import orchestrator
