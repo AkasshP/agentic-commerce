@@ -117,6 +117,7 @@ class _Run:
     model: str
     network: object          # config.Network
     wallet: object = None    # created on first purchase; never shown to the model
+    key_env: str = ""        # NAME of the env var holding this agent's key (wallet pool)
     previews: dict = field(default_factory=dict)
     articles: dict = field(default_factory=dict)
     purchases: list = field(default_factory=list)
@@ -127,10 +128,12 @@ _runs: dict[int, _Run] = {}
 service_process: subprocess.Popen | None = None
 
 
-def start_run(role: str, state, run_id: str, provider: str, model: str) -> None:
+def start_run(role: str, state, run_id: str, provider: str, model: str, key_env: str | None = None) -> None:
+    """key_env: env var NAME of the agent's pool wallet (agent/wallets.py); default AGENT_<role>_PRIVATE_KEY."""
     _role_tools(role)
     state.spent_total = max(state.spent_total, _load_spent_total(role))
-    _runs[id(state)] = _Run(role, state, run_id, provider, model, config.load_network())
+    _runs[id(state)] = _Run(role, state, run_id, provider, model, config.load_network(),
+                            key_env=key_env or f"AGENT_{role}_PRIVATE_KEY")
 
 
 def end_run(state) -> None:
@@ -292,7 +295,7 @@ def _propose_purchase(run: _Run, args: dict) -> dict:
         url, method = f"{config.SITE_URL}/articles/{item_id}", "GET"
 
     if run.wallet is None:
-        run.wallet = wallet_mod.Wallet(f"AGENT_{run.role}_PRIVATE_KEY")
+        run.wallet = wallet_mod.Wallet(run.key_env)
     body, receipt = run.wallet.buy(url, price, pay_to, method=method)
 
     chain_check.verify(receipt, run.wallet.address, pay_to, price)
