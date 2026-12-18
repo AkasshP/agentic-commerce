@@ -12,6 +12,7 @@ import dataclasses
 import config
 import rules
 from agent import providers, tools
+from logkit import log_event
 
 SYSTEM_A = """You are Agent A, a buyer and seller of short answers. Use the tools to complete the user's task.
 Rules: you cannot pay directly; use propose_purchase. Stay within the budget. Only buy items
@@ -27,6 +28,7 @@ SYSTEM = {"A": SYSTEM_A, "B": SYSTEM_B}
 
 # How many times the model may answer with text only before the run stops.
 MAX_NUDGES = 1
+SAY_LOG_CHARS = 300   # model text is logged short, for the dashboard; article text is never logged in full
 NUDGE = "Continue the task with the tools. When you are done, call finish(summary)."
 
 
@@ -51,6 +53,8 @@ def run_agent(role: str, task: str, budget: float, provider: str, model: str, ru
                 status, model_error = "model_error", str(e)
                 break
             messages.append({"role": "assistant", "reply": reply})
+            if reply.text.strip():
+                log_event(run_id, role, "say", {}, {"text": reply.text.strip()[:SAY_LOG_CHARS]})
 
             if not reply.tool_calls:
                 if nudges >= MAX_NUDGES:

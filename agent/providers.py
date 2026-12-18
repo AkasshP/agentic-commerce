@@ -4,7 +4,10 @@ Two public functions:
     chat(provider, model, system, messages, tools) -> ModelReply   # agent loop
     complete(provider, model, system, user) -> str                 # A service answers
 
-Providers: "anthropic", "openai", and "fake" (scripted replies for tests).
+Providers: "anthropic", "openai", "ollama" (local open-source models through Ollama's
+OpenAI-compatible endpoint, OLLAMA_BASE_URL, default http://localhost:11434/v1), "nvidia"
+(open models on NVIDIA's hosted endpoints, NVIDIA_API_KEY, NVIDIA_BASE_URL default
+https://integrate.api.nvidia.com/v1), and "fake" (scripted replies for tests).
 
 Provider-neutral formats used by the rest of the code:
 
@@ -24,6 +27,8 @@ Never put private keys or wallet objects into messages: everything here goes to 
 from __future__ import annotations
 
 import json
+import os
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -65,13 +70,26 @@ def chat(provider: str, model: str, system: str, messages: list, tools: list) ->
         return _anthropic_chat(model, system, messages, tools)
     if provider == "openai":
         return _openai_chat(model, system, messages, tools)
+    if provider == "ollama":
+        return _openai_chat(model, system, messages, tools, client=_ollama(), name="ollama")
+    if provider == "nvidia":
+        return _openai_chat(model, system, messages, tools, client=_nvidia(), name="nvidia")
     if provider == "fake":
         return _fake_next("chat", model=model, system=system, messages=messages, tools=tools)
     raise ValueError(f"unknown provider: {provider!r}")
 
 
+# NVIDIA's reasoning models think before every reply (seconds per call). One-shot text replies
+# (briefs, answers, recommended questions) do not need it; agent tool decisions keep it.
+NVIDIA_NO_THINKING = {"chat_template_kwargs": {"enable_thinking": False}}
+
+
 def complete(provider: str, model: str, system: str, user: str) -> str:
-    reply = chat(provider, model, system, [{"role": "user", "content": user}], [])
+    messages = [{"role": "user", "content": user}]
+    if provider == "nvidia" and os.getenv("NVIDIA_COMPLETE_THINKING", "").strip() not in ("1", "true"):
+        return _openai_chat(model, system, messages, [], client=_nvidia(), name="nvidia",
+                            extra_body=NVIDIA_NO_THINKING).text
+    reply = chat(provider, model, system, messages, [])
     return reply.text
 
 
@@ -221,28 +239,106 @@ def _openai_messages(system: str, messages: list) -> list:
     return out
 
 
-def _openai_chat(model: str, system: str, messages: list, tools: list) -> ModelReply:
+def _openai_chat(model: str, system: str, messages: list, tools: list,
+                 client=None, name: str = "openai", extra_body: dict | None = None) -> ModelReply:
     import openai
 
     params: dict = {"model": model, "messages": _openai_messages(system, messages)}
     if tools:
         params["tools"] = _openai_tools(tools)
+    if extra_body:
+        params["extra_body"] = extra_body
     try:
-        resp = _openai().chat.completions.create(**params)
+        resp = (client or _openai()).chat.completions.create(**params)
     except openai.APIStatusError as e:
-        raise ProviderError(f"openai {e.status_code}: {e.message}") from None
+        raise ProviderError(f"{name} {e.status_code}: {e.message}") from None
     except openai.APIConnectionError:
-        raise ProviderError("openai: connection error") from None
+        raise ProviderError(f"{name}: connection error") from None
 
     msg = resp.choices[0].message
     calls = []
-    for tc in msg.tool_calls or []:
+    for i, tc in enumerate(msg.tool_calls or []):
         try:
             args = json.loads(tc.function.arguments or "{}")
         except ValueError:
             args = {"_invalid_json": tc.function.arguments}
-        calls.append(ToolCall(id=tc.id, name=tc.function.name, args=args if isinstance(args, dict) else {}))
-    return ModelReply(text=msg.content or "", tool_calls=calls)
+        calls.append(ToolCall(id=tc.id or f"{name}-call-{i}", name=tc.function.name,
+                              args=args if isinstance(args, dict) else {}))
+    text = _strip_think(msg.content or "")
+    if not calls and tools and name == "ollama":
+        text, calls = _text_tool_calls(text, {t["name"] for t in tools})
+    return ModelReply(text=text, tool_calls=calls)
+
+
+# ---------------------------------------------------------------- ollama (local open-source models)
+
+_ollama_client = None
+_THINK = re.compile(r"<think>.*?</think>\s*", re.DOTALL)
+
+
+def _ollama():
+    global _ollama_client
+    if _ollama_client is None:
+        import openai
+        base_url = os.getenv("OLLAMA_BASE_URL", "").strip() or "http://localhost:11434/v1"
+        _ollama_client = openai.OpenAI(base_url=base_url, api_key="ollama")  # Ollama ignores the key
+    return _ollama_client
+
+
+# ---------------------------------------------------------------- nvidia (hosted open models)
+
+_nvidia_client = None
+
+
+def _nvidia():
+    global _nvidia_client
+    if _nvidia_client is None:
+        import openai
+        key = os.getenv("NVIDIA_API_KEY", "").strip()
+        if not key:
+            raise ProviderError("nvidia: set NVIDIA_API_KEY in .env (free key from build.nvidia.com)")
+        base_url = os.getenv("NVIDIA_BASE_URL", "").strip() or "https://integrate.api.nvidia.com/v1"
+        _nvidia_client = openai.OpenAI(base_url=base_url, api_key=key)
+    return _nvidia_client
+
+
+def _json_objects(text: str):
+    """Yield (start, end, obj) for each top-level JSON object in text."""
+    dec, i = json.JSONDecoder(), 0
+    while (i := text.find("{", i)) != -1:
+        try:
+            obj, end = dec.raw_decode(text, i)
+        except ValueError:
+            i += 1
+            continue
+        yield i, end, obj
+        i = end
+
+
+def _text_tool_calls(text: str, names: set) -> tuple[str, list]:
+    """Small local models (llama3.1:8b) often WRITE a tool call as JSON text instead of making one:
+    {"name": "propose_purchase", "parameters": {...}}. Turn those into real tool calls for offered
+    tools only; Python still checks every call exactly as before."""
+    calls, keep, last = [], [], 0
+    for start, end, obj in _json_objects(text):
+        if isinstance(obj, dict) and obj.get("name") in names:
+            args = obj.get("parameters", obj.get("arguments", {}))
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except ValueError:
+                    args = {}
+            calls.append(ToolCall(id=f"ollama-text-{len(calls)}", name=obj["name"],
+                                  args=args if isinstance(args, dict) else {}))
+            keep.append(text[last:start])
+            last = end
+    keep.append(text[last:])
+    return ("".join(keep).strip() if calls else text), calls
+
+
+def _strip_think(text: str) -> str:
+    """Reasoning models (qwen3, deepseek-r1) may put <think>...</think> before the answer."""
+    return _THINK.sub("", text).strip() if "<think>" in text else text
 
 
 # ---------------------------------------------------------------- fake (tests)

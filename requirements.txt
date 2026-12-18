@@ -9,3 +9,5 @@ x402[fastapi,evm]>=2.31
 pytest
 # Aruna (money and safety)
 web3
+# Akassh (answer service store)
+redis

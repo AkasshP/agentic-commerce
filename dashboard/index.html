@@ -1,0 +1,624 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agentic Commerce · control</title>
+<style>
+  :root {
+    --bg: #f5f6f8; --panel: #ffffff; --panel-2: #f9fafb; --ink: #111827; --muted: #6b7280; --faint: #9ca3af;
+    --line: #e5e7eb; --line-2: #eef0f3;
+    --a: #2563eb; --a-soft: #eef4ff; --b: #8b5cf6; --b-soft: #f4f0ff; --site: #0d9488; --site-soft: #e9f8f6;
+    --ok: #16a34a; --ok-soft: #eafaf0; --bad: #dc2626; --bad-soft: #fdeeee; --warn: #d97706; --warn-soft: #fff6e8;
+    --shadow: 0 1px 2px rgba(16,24,40,.04), 0 1px 3px rgba(16,24,40,.06);
+    --radius: 12px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #0c0e12; --panel: #14171d; --panel-2: #191d24; --ink: #e9ecf1; --muted: #9aa3b2; --faint: #6b7381;
+            --line: #252a33; --line-2: #1e232b;
+            --a: #5b8cff; --a-soft: #16213a; --b: #a78bfa; --b-soft: #211b35; --site: #2dd4bf; --site-soft: #0f2926;
+            --ok: #4ade80; --ok-soft: #0f2a1a; --bad: #f87171; --bad-soft: #2d1414; --warn: #fbbf24; --warn-soft: #2b2110;
+            --shadow: none; }
+    button.ok { color: #052e16; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+         background: var(--bg); color: var(--ink); -webkit-font-smoothing: antialiased; }
+  .mono { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
+  .hidden { display: none !important; }
+  a { color: var(--a); text-decoration: none; } a:hover { text-decoration: underline; }
+
+  /* header */
+  header { display: flex; align-items: center; gap: 10px; padding: 12px 28px; background: var(--panel);
+           border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5; flex-wrap: wrap; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 650; font-size: 15px; margin-right: 8px; }
+  .logo { width: 26px; height: 26px; border-radius: 8px; background: linear-gradient(135deg, var(--a), var(--b));
+          display: grid; place-items: center; color: #fff; font-size: 13px; font-weight: 700; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 12px;
+          border: 1px solid var(--line); color: var(--muted); background: var(--panel); white-space: nowrap; }
+  .pill .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); }
+  .pill.live { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, transparent); background: var(--ok-soft); }
+  .pill.live .dot { background: var(--ok); animation: pulse 1.2s infinite; }
+  .pill.wait { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, transparent); background: var(--warn-soft); }
+  .pill.wait .dot { background: var(--warn); animation: pulse 1.2s infinite; }
+  .pill.bad { color: var(--bad); background: var(--bad-soft); border-color: color-mix(in srgb, var(--bad) 40%, transparent); }
+  .pill.bad .dot { background: var(--bad); }
+  .pill.done { color: var(--a); background: var(--a-soft); } .pill.done .dot { background: var(--a); }
+  @keyframes pulse { 50% { opacity: .3; } }
+  .spacer { flex: 1; }
+  select, input, textarea { font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line);
+                            border-radius: 8px; padding: 8px 10px; outline: none; transition: border-color .15s, box-shadow .15s; }
+  select:focus, input:focus, textarea:focus { border-color: var(--a); box-shadow: 0 0 0 3px color-mix(in srgb, var(--a) 18%, transparent); }
+  header select { padding: 4px 8px; font-size: 12px; max-width: 220px; }
+
+  /* buttons */
+  button { font: inherit; font-weight: 550; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--line);
+           background: var(--panel); color: var(--ink); cursor: pointer; transition: all .15s; white-space: nowrap; }
+  button:hover:not(:disabled) { border-color: var(--faint); }
+  button.primary { background: var(--a); border-color: var(--a); color: #fff; box-shadow: 0 1px 2px rgba(37,99,235,.3); }
+  button.primary:hover:not(:disabled) { filter: brightness(1.08); }
+  button.ok { background: var(--ok); border-color: var(--ok); color: #fff; }
+  button.no { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 50%, transparent); }
+  button:disabled { opacity: .4; cursor: not-allowed; box-shadow: none; }
+  button.lg { padding: 11px 22px; font-size: 15px; }
+
+  main { padding: 24px 28px 60px; max-width: 1440px; margin: 0 auto; display: grid; gap: 20px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px; box-shadow: var(--shadow); }
+  .ptitle { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 650; text-transform: uppercase;
+            letter-spacing: .05em; color: var(--muted); margin: 0 0 14px; }
+  .ptitle .count { margin-left: auto; text-transform: none; letter-spacing: 0; font-weight: 500; color: var(--faint); }
+  .swatch { width: 8px; height: 8px; border-radius: 2px; }
+
+  /* control */
+  .control { display: grid; grid-template-columns: minmax(0, 1fr) 170px auto; gap: 14px; align-items: end; }
+  .field label { display: block; font-size: 12px; font-weight: 550; color: var(--muted); margin-bottom: 6px; }
+  .field textarea { width: 100%; min-height: 42px; resize: vertical; }
+  .moneybox { position: relative; } .moneybox input { width: 100%; padding-right: 52px; }
+  .moneybox span { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); font-size: 12px; color: var(--faint); }
+  .btns { display: flex; gap: 8px; flex-wrap: wrap; }
+  .statusline { display: flex; align-items: center; gap: 10px; margin-top: 14px; padding: 10px 12px; border-radius: 8px;
+                background: var(--panel-2); border: 1px solid var(--line-2); color: var(--muted); min-height: 42px; }
+  .statusline b { color: var(--ink); font-weight: 600; }
+  .statusline.error { background: var(--bad-soft); color: var(--bad); border-color: transparent; }
+  .spinner { width: 14px; height: 14px; border: 2px solid var(--line); border-top-color: var(--a); border-radius: 50%;
+             animation: spin .8s linear infinite; flex: none; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (max-width: 960px) { .control { grid-template-columns: 1fr; } }
+
+  /* stepper */
+  .stepper { display: grid; grid-template-columns: repeat(6, 1fr); position: relative; }
+  .stp { position: relative; padding: 0 8px; text-align: center; }
+  .stp::before { content: ""; position: absolute; top: 15px; left: calc(-50% + 18px); right: calc(50% + 18px); height: 2px;
+                 background: var(--line); }
+  .stp:first-child::before { display: none; }
+  .stp.done::before, .stp.now::before { background: var(--a); }
+  .stp .num { width: 32px; height: 32px; border-radius: 50%; margin: 0 auto 8px; display: grid; place-items: center;
+              font-weight: 650; font-size: 13px; background: var(--panel); border: 2px solid var(--line); color: var(--faint);
+              position: relative; z-index: 1; transition: all .2s; }
+  .stp.done .num { background: var(--a); border-color: var(--a); color: #fff; }
+  .stp.b.done .num { background: var(--b); border-color: var(--b); }
+  .stp.b.done::before { background: var(--b); }
+  .stp.now .num { border-color: var(--a); color: var(--a); box-shadow: 0 0 0 5px color-mix(in srgb, var(--a) 15%, transparent); }
+  .stp.b.now .num { border-color: var(--b); color: var(--b); box-shadow: 0 0 0 5px color-mix(in srgb, var(--b) 15%, transparent); }
+  .stp .t { font-weight: 600; font-size: 13px; } .stp .s { font-size: 12px; color: var(--muted); }
+  .stp:not(.done):not(.now) .t { color: var(--muted); }
+  .chipset { display: flex; gap: 4px; justify-content: center; flex-wrap: wrap; margin-top: 6px; }
+  .ph { font: 10px ui-monospace, Menlo, monospace; padding: 1px 6px; border-radius: 4px; background: var(--panel-2);
+        color: var(--faint); border: 1px solid var(--line-2); }
+  .ph.on { background: var(--a); color: #fff; border-color: var(--a); }
+  @media (max-width: 960px) { .stepper { grid-template-columns: repeat(3, 1fr); row-gap: 18px; } .stp::before { display: none; } }
+
+  /* agents */
+  .agents { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+  @media (max-width: 1100px) { .agents { grid-template-columns: 1fr; } }
+  .agent { position: relative; overflow: hidden; display: flex; flex-direction: column; }
+  .agent::before { content: ""; position: absolute; inset: 0 0 auto 0; height: 3px; background: var(--c); }
+  .agent.A { --c: var(--a); --cs: var(--a-soft); } .agent.B { --c: var(--b); --cs: var(--b-soft); } .agent.site { --c: var(--site); --cs: var(--site-soft); }
+  .ahead { display: flex; gap: 12px; align-items: center; }
+  .avatar { width: 40px; height: 40px; border-radius: 10px; background: var(--cs); color: var(--c); display: grid; place-items: center;
+            font-weight: 700; font-size: 16px; flex: none; }
+  .aname { font-weight: 650; font-size: 15px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .role { font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 999px; background: var(--cs); color: var(--c); }
+  .amodel { font-size: 12px; color: var(--muted); }
+  .agoal { font-size: 13px; color: var(--muted); margin: 12px 0 0; min-height: 20px; }
+  .bal { display: flex; align-items: baseline; gap: 10px; margin-top: 14px; }
+  .bal .big { font-size: 28px; font-weight: 650; font-variant-numeric: tabular-nums; letter-spacing: -.02em; }
+  .bal .unit { font-size: 13px; color: var(--muted); }
+  .delta { font-size: 12px; font-weight: 650; padding: 2px 8px; border-radius: 999px; font-variant-numeric: tabular-nums;
+           background: var(--panel-2); color: var(--muted); }
+  .delta.up { color: var(--ok); background: var(--ok-soft); } .delta.down { color: var(--bad); background: var(--bad-soft); }
+  .sub { font-size: 12px; color: var(--muted); margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .addr { display: flex; align-items: center; gap: 6px; margin-top: auto; padding-top: 12px; font-size: 12px; color: var(--muted); }
+  .addr code { font-family: ui-monospace, Menlo, monospace; background: var(--panel-2); border: 1px solid var(--line-2);
+               padding: 2px 6px; border-radius: 6px; }
+  .copy { padding: 2px 8px; font-size: 11px; font-weight: 500; }
+  .agent.placeholder .avatar { background: var(--panel-2); color: var(--faint); }
+  .agent.placeholder .aname { color: var(--muted); }
+
+  /* activity */
+  .cols { display: grid; grid-template-columns: 1fr 1.15fr 1fr; gap: 16px; align-items: start; }
+  @media (max-width: 1100px) { .cols { grid-template-columns: 1fr; } }
+  .scroll { max-height: 560px; overflow-y: auto; margin: 0 -6px; padding: 0 6px;
+            scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+  .tl { position: relative; display: flex; flex-direction: column; gap: 2px; }
+  .ev { position: relative; padding: 8px 10px 8px 30px; border-radius: 8px; }
+  .ev:hover { background: var(--panel-2); }
+  .ev::before { content: ""; position: absolute; left: 13px; top: 0; bottom: 0; width: 2px; background: var(--line-2); }
+  .ev:first-child::before { top: 14px; } .ev:last-child::before { bottom: calc(100% - 14px); }
+  .ev .ic { position: absolute; left: 7px; top: 10px; width: 14px; height: 14px; border-radius: 50%; background: var(--panel);
+            border: 2px solid var(--faint); z-index: 1; }
+  .ev.search .ic { border-color: var(--a); } .ev.money .ic { background: var(--ok); border-color: var(--ok); }
+  .ev.err .ic { background: var(--bad); border-color: var(--bad); } .ev.service .ic { background: var(--a); border-color: var(--a); }
+  .ev.ask .ic { border-color: var(--b); } .ev.say .ic { border-style: dashed; }
+  .ev .top { display: flex; gap: 8px; align-items: baseline; }
+  .ev .tool { font-weight: 600; font-size: 13px; } .ev.err .tool { color: var(--bad); }
+  .ev .ts { margin-left: auto; color: var(--faint); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .ev .body { color: var(--muted); font-size: 13px; margin-top: 1px; }
+  .ev.say .body { font-style: italic; }
+  .tag { font-size: 11px; padding: 0 6px; border-radius: 4px; background: var(--panel-2); color: var(--faint); border: 1px solid var(--line-2); }
+  .tag.ok { color: var(--ok); background: var(--ok-soft); border-color: transparent; }
+  .tag.bad { color: var(--bad); background: var(--bad-soft); border-color: transparent; }
+  .empty { color: var(--faint); padding: 28px 0; text-align: center; font-size: 13px; }
+
+  .info { border: 1px solid var(--line-2); background: var(--panel-2); border-radius: 10px; padding: 12px; margin-bottom: 12px; font-size: 13px; }
+  .info h4 { margin: 0 0 8px; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+  .items { display: flex; flex-direction: column; gap: 6px; }
+  .item { display: flex; gap: 8px; align-items: center; }
+  .item .id { font-family: ui-monospace, Menlo, monospace; font-size: 12px; font-weight: 600; min-width: 32px; }
+  .item .ttl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .item .pr { font-variant-numeric: tabular-nums; color: var(--muted); font-size: 12px; }
+  .item.pick .id { color: var(--a); }
+  .why { margin-top: 8px; color: var(--muted); font-style: italic; }
+  .kv { margin-top: 8px; color: var(--muted); } .kv b { color: var(--ink); font-weight: 600; }
+
+  /* Q&A */
+  .meter { display: flex; gap: 4px; align-items: center; margin-bottom: 14px; }
+  .meter span { flex: 1; height: 6px; border-radius: 3px; background: var(--line); transition: background .3s; }
+  .meter span.used { background: var(--b); }
+  .meter small { margin-left: 8px; color: var(--muted); white-space: nowrap; }
+  .askbox { border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin-bottom: 14px; background: var(--panel-2); }
+  .askbox .lbl { font-size: 12px; color: var(--muted); margin-bottom: 8px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+  .chip { padding: 5px 11px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--b) 40%, transparent);
+          background: var(--b-soft); color: var(--ink); font-size: 12px; cursor: pointer; transition: all .15s; text-align: left; }
+  .chip:hover { border-color: var(--b); } .chip.used { opacity: .4; text-decoration: line-through; }
+  .askrow { display: flex; gap: 6px; } .askrow input { flex: 1; min-width: 0; }
+  .thinking { display: flex; gap: 8px; align-items: center; color: var(--muted); font-size: 13px; padding: 10px 0; }
+  .qa { display: flex; flex-direction: column; gap: 12px; }
+  .qcard { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  .qcard .q { padding: 10px 12px; background: var(--b-soft); font-weight: 600; display: flex; gap: 8px; }
+  .qcard .q .who { font-size: 11px; font-weight: 600; color: var(--b); text-transform: uppercase; letter-spacing: .04em; padding-top: 2px; }
+  .qcard .a { padding: 10px 12px; }
+  .qcard .a .who { font-size: 11px; font-weight: 600; color: var(--a); text-transform: uppercase; letter-spacing: .04em; margin-bottom: 2px; }
+  .qcard .foot { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 8px 12px; border-top: 1px solid var(--line-2);
+                 font-size: 11px; color: var(--muted); }
+  .src { font-size: 11px; padding: 1px 7px; border-radius: 4px; background: var(--a-soft); color: var(--a); }
+  .qcard.redirect { border-color: color-mix(in srgb, var(--warn) 50%, transparent); }
+  .qcard.redirect .a { background: var(--warn-soft); }
+  .qcard.none .a { color: var(--muted); font-style: italic; }
+
+  /* tables */
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--line-2); vertical-align: top; }
+  th { color: var(--muted); font-weight: 550; font-size: 12px; background: var(--panel-2); }
+  tr:last-child td { border-bottom: none; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .who-a { color: var(--a); font-weight: 600; } .who-b { color: var(--b); font-weight: 600; } .who-s { color: var(--site); font-weight: 600; }
+  .tablewrap { border: 1px solid var(--line-2); border-radius: 10px; overflow: hidden; }
+
+  /* report */
+  .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 18px; }
+  @media (max-width: 900px) { .kpis { grid-template-columns: repeat(2, 1fr); } }
+  .kpi { border: 1px solid var(--line-2); border-radius: 10px; padding: 12px 14px; background: var(--panel-2); }
+  .kpi .l { font-size: 12px; color: var(--muted); } .kpi .v { font-size: 22px; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .sentence { margin: 16px 0 0; padding: 12px 14px; border-radius: 8px; background: var(--panel-2); color: var(--muted); font-style: italic;
+              border-left: 3px solid var(--faint); }
+  h3 { font-size: 13px; margin: 18px 0 10px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+
+  /* approval modal */
+  .backdrop { position: fixed; inset: 0; background: rgba(10, 12, 16, .55); backdrop-filter: blur(3px); z-index: 20;
+              display: grid; place-items: center; padding: 20px; animation: fade .15s; }
+  @keyframes fade { from { opacity: 0; } }
+  .modal { width: min(520px, 100%); background: var(--panel); border-radius: 16px; border: 1px solid var(--line);
+           box-shadow: 0 20px 50px rgba(0,0,0,.3); overflow: hidden; animation: rise .2s; }
+  @keyframes rise { from { transform: translateY(8px); opacity: 0; } }
+  .modal .mh { padding: 18px 22px; background: var(--warn-soft); border-bottom: 1px solid var(--line); }
+  .modal .mh .k { font-size: 12px; font-weight: 650; color: var(--warn); text-transform: uppercase; letter-spacing: .05em; }
+  .modal .mh .price { font-size: 32px; font-weight: 700; letter-spacing: -.02em; margin-top: 4px; }
+  .modal .mh .price small { font-size: 14px; color: var(--muted); font-weight: 500; }
+  .modal dl { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 8px 14px; margin: 0; padding: 18px 22px; font-size: 13px; }
+  .modal dt { color: var(--muted); } .modal dd { margin: 0; word-break: break-all; }
+  .modal .mf { display: flex; gap: 10px; padding: 0 22px 20px; }
+  .modal .mf button { flex: 1; }
+  .modal .note { padding: 0 22px 16px; font-size: 12px; color: var(--muted); }
+
+  .toast { position: fixed; right: 24px; bottom: 24px; max-width: 420px; padding: 12px 16px; border-radius: 10px; z-index: 30;
+           background: var(--bad); color: #fff; box-shadow: 0 10px 30px rgba(0,0,0,.25); animation: rise .2s; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><div class="logo">A</div>Agentic Commerce</div>
+  <span class="pill" id="net"><span class="dot" style="background:var(--site)"></span>Base Sepolia · test USDC</span>
+  <span class="pill" id="status"><span class="dot"></span><span>waiting</span></span>
+  <span class="pill hidden" id="phase"></span>
+  <span class="spacer"></span>
+</header>
+
+<main>
+  <section class="panel hidden" id="controlPanel">
+    <div class="control">
+      <div class="field"><label for="task">Task for the agents</label>
+        <textarea id="task" rows="1">Find the best beginner laptop under $800 for a student: its battery life and weight.</textarea></div>
+      <div class="field"><label for="budget">Budget per agent</label>
+        <div class="moneybox"><input id="budget" type="number" min="0.01" max="0.50" step="0.01" value="0.50"><span>USDC</span></div></div>
+      <div class="btns">
+        <button id="bCreate">Create agents</button>
+        <button id="bSearch">Start search</button>
+        <button id="bNext">Next ▸</button>
+        <button id="bReport">Report</button>
+      </div>
+    </div>
+    <div class="statusline" id="statusline"><span id="msg"></span></div>
+  </section>
+
+  <section class="panel">
+    <div class="ptitle">Progress</div>
+    <div class="stepper" id="steps"></div>
+  </section>
+
+  <section class="agents" id="wallets"></section>
+
+  <section class="cols">
+    <div class="panel">
+      <div class="ptitle"><span class="swatch" style="background:var(--a)"></span>Agent A · buys, sells answers<span class="count" id="countA"></span></div>
+      <div id="choice"></div>
+      <div class="scroll" id="feedA"></div>
+    </div>
+    <div class="panel">
+      <div class="ptitle"><span class="swatch" style="background:var(--b)"></span>Q&amp;A · B asks, A answers</div>
+      <div id="meter" class="meter"></div>
+      <div id="askBox" class="askbox hidden">
+        <div class="lbl">Pick a recommended question, type your own, or let Agent B choose.</div>
+        <div class="chips" id="chips"></div>
+        <div class="askrow"><input id="question" placeholder="Ask Agent A a question…">
+          <button class="primary" id="bAsk">Ask</button><button id="bAuto" title="Agent B picks a question">Let B choose</button></div>
+        <div class="thinking hidden" id="thinking"><span class="spinner"></span>Agent A is reading its articles…</div>
+      </div>
+      <div class="scroll"><div class="qa" id="chat"></div></div>
+    </div>
+    <div class="panel">
+      <div class="ptitle"><span class="swatch" style="background:var(--b)"></span>Agent B · buys a pass, asks<span class="count" id="countB"></span></div>
+      <div class="scroll" id="feedB"></div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="ptitle">Payments<span class="count">test USDC · every payment checked on chain</span></div>
+    <div id="receipts"></div>
+  </section>
+
+  <section class="panel hidden" id="reportPanel"><div class="ptitle">Report</div><div id="report"></div></section>
+</main>
+
+<div id="approvalPanel" class="hidden"></div>
+<div id="toast" class="toast hidden"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const usd = (n) => n == null ? "—" : Number(n).toFixed(2);
+const time = (ts) => (ts || "").slice(11, 19);
+const short = (a) => a ? `${a.slice(0, 6)}…${a.slice(-4)}` : "";
+let chosen = null, lastKey = "", control = null, controlMode = false, showReport = false, asking = false, toastTimer;
+
+
+function toast(text) {
+  $("toast").textContent = text; $("toast").classList.remove("hidden");
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => $("toast").classList.add("hidden"), 6000);
+}
+async function post(path, body) {
+  const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) { toast(data.detail || r.statusText); throw new Error(data.detail); }
+  return data;
+}
+$("bCreate").onclick = () => { chosen = null; post("/api/agents", { task: $("task").value, budget: parseFloat($("budget").value) }).then(tick); };
+$("bSearch").onclick = () => post("/api/start-search").then(tick);
+$("bNext").onclick = () => post("/api/next").then(tick);
+$("bReport").onclick = () => { showReport = !showReport; tick(); if (showReport) setTimeout(() => $("reportPanel").scrollIntoView({ behavior: "smooth" }), 50); };
+$("bAsk").onclick = () => $("question").value.trim() && ask({ question: $("question").value });
+$("bAuto").onclick = () => ask({ auto: true });
+$("question").addEventListener("keydown", (e) => { if (e.key === "Enter" && $("question").value.trim()) ask({ question: $("question").value }); });
+function ask(body) {
+  if (asking) return; asking = true;
+  $("thinking").classList.remove("hidden");
+  $("bAsk").disabled = $("bAuto").disabled = true;
+  post("/api/ask", body).then(() => { $("question").value = ""; }).catch(() => {}).finally(() => {
+    asking = false; $("thinking").classList.add("hidden"); lastKey = ""; tick(); });
+}
+function decide(id, approve) { post(`/approvals/${encodeURIComponent(id)}`, { approve }).then(tick); }
+function copy(text, el) { navigator.clipboard?.writeText(text); el.textContent = "Copied"; setTimeout(() => el.textContent = "Copy", 1200); }
+
+/* ---------- agent cards ---------- */
+function agentCard(cls, opts) {
+  const { name, role, model, goal, budget, address, start, now, placeholder } = opts;
+  const d = start != null && now != null ? now - start : null;
+  const delta = d == null ? "" : Math.abs(d) < 1e-9 ? `<span class="delta">±0.00</span>`
+    : `<span class="delta ${d > 0 ? "up" : "down"}">${d > 0 ? "+" : "−"}${Math.abs(d).toFixed(2)}</span>`;
+  return `<div class="panel agent ${cls} ${placeholder ? "placeholder" : ""}">
+    <div class="ahead"><div class="avatar">${esc((name || "?").slice(0, 1).toUpperCase())}</div>
+      <div><div class="aname">${esc(name)}${role ? `<span class="role">${esc(role)}</span>` : ""}</div>
+      <div class="amodel">${esc(model)}</div></div></div>
+    <div class="agoal">${esc(goal || "")}${budget != null ? ` <span class="tag">budget ${usd(budget)} USDC</span>` : ""}</div>
+    <div class="bal"><span class="big">${usd(now)}</span><span class="unit">USDC</span>${delta}</div>
+    <div class="sub">${start != null ? `started with ${usd(start)}` : "&nbsp;"}</div>
+    ${address ? `<div class="addr"><code>${esc(short(address))}</code><button class="copy" onclick="copy('${esc(address)}', this)">Copy</button>
+      <a href="https://sepolia.basescan.org/address/${esc(address)}" target="_blank" rel="noopener">explorer ↗</a></div>` : ""}
+  </div>`;
+}
+
+function renderAgents(s) {
+  const ag = control?.record?.agents || {}, la = s?.agents || {}, bal = s?.balances || {};
+  const card = (role) => {
+    const a = ag[role], l = la[role], b = bal[role];
+    if (!a && !l && !b) return agentCard(role, { name: `Agent ${role}`, model: "not created yet", goal: role === "A" ? "Buys articles and sells short answers." : "Buys a cheap answer pass and asks questions.", placeholder: true });
+    return agentCard(role, { name: a?.name || l?.name || `Agent ${role}`, role: `Agent ${role}`,
+      model: a ? `${a.provider} · ${a.model}` : l ? `${l.provider} · ${l.model}` : "",
+      goal: a?.goal, budget: a?.max_budget, address: a?.address || l?.address || b?.address,
+      start: b?.start ?? a?.balance, now: a?.balance ?? b?.now });
+  };
+  const site = bal.site ? agentCard("site", { name: "Article site", model: "paywall · sells articles", goal: "Receives article payments.", address: bal.site.address, start: bal.site.start, now: bal.site.now })
+    : agentCard("site", { name: "Article site", model: "paywall · sells articles", goal: "Receives article payments.", placeholder: true });
+  $("wallets").innerHTML = card("A") + card("B") + site;
+}
+
+/* ---------- stepper ---------- */
+const STEPS = [
+  ["Search", "our catalog only", ["CREATED", "SEARCH", "CHOOSE"], false],
+  ["A pays", "approval over 0.10", ["APPROVAL", "PAY"], false],
+  ["A publishes", "index + answer pass", ["INDEX", "PUBLISH"], false],
+  ["B pays A", "buys the pass", ["B_PASS"], true],
+  ["Questions", "3 answers per pass", ["QUESTIONS"], true],
+  ["Report", "P&L + receipts", ["REPORT", "DONE"], true],
+];
+function renderSteps(s) {
+  const ev = s?.events || [];
+  const has = (agent, tool) => ev.some((e) => e.agent === agent && e.tool === tool && !e.result?.error);
+  const paid = (agent) => ev.some((e) => e.agent === agent && e.tool === "propose_purchase" && e.tx);
+  const logDone = [has("A", "search_articles"), paid("A"), has("A", "start_answer_service"), paid("B"), has("B", "ask"), !!s?.finished];
+  const live = controlMode && control?.run_id && !chosenOther();
+  const cur = live ? control.step : null;
+  $("steps").innerHTML = STEPS.map(([t, sub, phases, b], i) => {
+    const n = i + 1;
+    const done = live ? (n < cur || (n === cur && control.status === "done")) : (s?.run_id ? logDone[i] : false);
+    const now = live && n === cur && control.status !== "done";
+    const chips = live ? `<div class="chipset">${phases.map((p) => `<span class="ph ${p === control.phase ? "on" : ""}">${p}</span>`).join("")}</div>` : "";
+    return `<div class="stp ${b ? "b" : ""} ${done ? "done" : ""} ${now ? "now" : ""}"><div class="num">${done ? "✓" : n}</div>
+      <div class="t">${t}</div><div class="s">${sub}</div>${chips}</div>`;
+  }).join("");
+}
+const chosenOther = () => chosen && control?.run_id && chosen !== control.run_id;
+
+/* ---------- activity feed ---------- */
+function describe(e) {
+  const a = e.args || {}, r = e.result || {};
+  if (e.tool === "agent_start") return ["Started", `${a.name ? `<b>${esc(a.name)}</b> · ` : ""}${esc(a.task)}`, ""];
+  if (e.tool === "agent_end") return ["Stopped", esc(r.status), ""];
+  if (e.tool === "say") return ["Model", esc(r.text), "say"];
+  if (e.tool === "decide") {
+    const name = { done_searching: "Done searching", choose_articles: "Chose", done_buying: "Done buying" }[a.tool] || a.tool;
+    if (r.error) return [name, `<b>${esc(r.error)}</b> ${esc(r.detail)}`, "err"];
+    const body = a.tool === "choose_articles" ? `<b>${esc((r.chosen || []).join(", "))}</b> · ${esc(a.why)}` : esc(a.summary || "");
+    return [name, body, "service"];
+  }
+  if (r.error) return [label(e.tool), `<b>${esc(r.error)}</b> ${esc(r.detail)}`, "err"];
+  switch (e.tool) {
+    case "search_articles": {
+      const items = (r.items || []).map((i) => `${esc(i.id)} <span class="tag">${usd(i.price)}</span>`).join(" ") || "nothing";
+      return ["Searched", `“${esc(a.query)}” → ${items}`, "search"];
+    }
+    case "get_preview": return ["Preview", `${esc(a.id)} · ${esc(r.title || "")}`, "search"];
+    case "propose_purchase": return ["Paid", `<b>${esc(a.id)}</b> for ${usd(r.price)} USDC${r.title ? " · " + esc(r.title) : ""}${r.questions_per_pass ? ` · ${esc(r.questions_per_pass)}-question pass` : ""}`, "money"];
+    case "start_answer_service": {
+      const o = r.offer || {};
+      return ["Opened Q&A", `Pass ${esc(o.id || "R-1")} · ${usd(o.price)} USDC · ${esc(o.questions_per_pass || 3)} questions${(o.article_ids || []).length > 1 ? ` · ${o.article_ids.length} articles` : ""}`, "service"];
+    }
+    case "ask": return ["Asked A", `${esc(a.question)} <span class="tag ${r.status === "answer" ? "ok" : ""}">${esc(r.status)}</span>`, "ask"];
+    case "finish": return ["Finished", esc(r.summary), "service"];
+  }
+  return [e.tool, esc(JSON.stringify(r)).slice(0, 160), ""];
+}
+const label = (t) => ({ search_articles: "Search", get_preview: "Preview", propose_purchase: "Purchase", start_answer_service: "Publish", ask: "Ask", finish: "Finish" }[t] || t);
+function feed(events, explorer) {
+  if (!events.length) return `<div class="empty">No activity yet</div>`;
+  return `<div class="tl">` + events.map((e) => {
+    const [title, body, cls] = describe(e);
+    const tx = e.tx ? ` · <a href="${esc(explorer + e.tx)}" target="_blank" rel="noopener">tx ↗</a>` : "";
+    return `<div class="ev ${cls}"><span class="ic"></span><div class="top"><span class="tool">${esc(title)}</span>
+      <span class="ts">${time(e.ts)}</span></div><div class="body">${body}${tx}</div></div>`;
+  }).join("") + `</div>`;
+}
+
+/* ---------- Q&A ---------- */
+function qaCard(q) {
+  const quest = `<div class="q"><span class="who">B</span><span>${esc(q.question)}</span></div>`;
+  if (q.status === "answer") {
+    const srcs = (q.sources || []).map((s) => `<span class="src">${esc(s.article_id)} · ${esc(s.section)}</span>`).join("");
+    return `<div class="qcard">${quest}<div class="a"><div class="who">Agent A</div>${esc(q.answer)}</div>
+      <div class="foot">${srcs}<span class="spacer"></span><span>${esc(q.used)} used · ${esc(q.left)} left${q.auto ? " · picked by B" : ""}</span></div></div>`;
+  }
+  if (q.status === "redirect") {
+    return `<div class="qcard redirect">${quest}<div class="a"><div class="who" style="color:var(--warn)">Redirect</div>
+      Pass used up. Buy the original <a href="${esc(q.url)}" target="_blank" rel="noopener"><b>${esc(q.article_id || q.url)}</b></a> for ${usd(q.price)} USDC.</div>
+      <div class="foot">no answer · not counted · no charge</div></div>`;
+  }
+  return `<div class="qcard none">${quest}<div class="a">${esc(q.reason || q.error || q.status)}</div><div class="foot">${esc(q.status || q.error)} · not counted</div></div>`;
+}
+function renderQA(events) {
+  const qa = controlMode && !chosenOther() ? (control?.qa || [])
+    : events.filter((e) => e.agent === "B" && e.tool === "ask").map((e) => ({ question: e.args?.question, ...(e.result || {}) }));
+  const answered = qa.filter((q) => q.status === "answer").length;
+  $("meter").innerHTML = [0, 1, 2].map((i) => `<span class="${i < answered ? "used" : ""}"></span>`).join("") + `<small>${answered} of 3 answers used</small>`;
+  return qa.length ? qa.map(qaCard).join("") : `<div class="empty">No questions yet</div>`;
+}
+
+/* ---------- payments ---------- */
+function receipts(s) {
+  if (!s?.receipts?.length) return `<div class="empty">No payments yet</div>`;
+  const name = (addr) => Object.entries(s.balances || {}).find(([, v]) => v.address.toLowerCase() === addr.toLowerCase())?.[0];
+  const who = (addr) => { const n = name(addr), ag = control?.record?.agents?.[n];
+    return n === "A" ? `<span class="who-a">${esc(ag?.name || "Agent A")}</span>` : n === "B" ? `<span class="who-b">${esc(ag?.name || "Agent B")}</span>`
+      : n === "site" ? `<span class="who-s">Article site</span>` : `<span class="mono">${esc(short(addr))}</span>`; };
+  return `<div class="tablewrap"><table><tr><th>Time</th><th>Item</th><th>From</th><th>To</th><th class="num">USDC</th><th>Transaction</th></tr>` +
+    s.receipts.map((r) => `<tr><td class="mono">${esc(time(r.ts || ""))}</td><td><b>${esc(r.item)}</b>${r.ok ? "" : ' <span class="tag bad">bad article</span>'}</td>
+      <td>${who(r.payer)}</td><td>${who(r.pay_to)}</td><td class="num">${usd(r.amount)}</td>
+      <td class="mono"><a href="${esc(s.explorer + r.tx_hash)}" target="_blank" rel="noopener">${esc(r.tx_hash.slice(0, 10))}…${esc(r.tx_hash.slice(-6))} ↗</a></td></tr>`).join("") + `</table></div>`;
+}
+
+/* ---------- approval modal ---------- */
+function renderApproval(card) {
+  const el = $("approvalPanel");
+  if (!card) { el.classList.add("hidden"); el.dataset.id = ""; el.innerHTML = ""; return; }
+  if (el.dataset.id === card.id) return;
+  el.dataset.id = card.id; el.classList.remove("hidden");
+  const ag = control?.record?.agents?.[card.agent];
+  el.innerHTML = `<div class="backdrop"><div class="modal" role="dialog" aria-label="Approve purchase">
+    <div class="mh"><div class="k">Approval needed · over 0.10 USDC</div><div class="price">${usd(card.price)} <small>test USDC</small></div></div>
+    <dl><dt>Item</dt><dd><b>${esc(card.item)}</b> · ${esc(card.title)}</dd>
+      <dt>Pay to</dt><dd class="mono">${esc(card.pay_to)}</dd>
+      <dt>Network</dt><dd>${esc(card.network)} (Base Sepolia testnet)</dd>
+      <dt>Paying wallet</dt><dd class="mono">${esc(card.wallet)}<br><span style="color:var(--muted);font-family:inherit">${esc(ag?.name || "Agent " + card.agent)}</span></dd></dl>
+    <div class="note">If the seller asks a different price or address after you approve, the payment is refused.</div>
+    <div class="mf"><button class="no lg" onclick="decide('${esc(card.id)}', false)">Deny</button>
+      <button class="ok lg" onclick="decide('${esc(card.id)}', true)">Approve</button></div></div></div>`;
+}
+
+/* ---------- catalog / choice ---------- */
+function choice(c) {
+  if (!c?.found?.length) return "";
+  const picked = new Set((c.chosen || []).map((x) => x.id));
+  const bought = Object.fromEntries((c.bought || []).map((b) => [b.id, b]));
+  const items = c.found.map((i) => {
+    const b = bought[i.id];
+    const tag = b ? (b.ok ? '<span class="tag ok">bought</span>' : `<span class="tag bad">${esc(b.error)}</span>`)
+      : picked.has(i.id) ? '<span class="tag ok">chosen</span>' : i.answers_allowed ? "" : '<span class="tag">no resale</span>';
+    return `<div class="item ${picked.has(i.id) ? "pick" : ""}"><span class="id">${esc(i.id)}</span><span class="ttl" title="${esc(i.title)}">${esc(i.title)}</span>${tag}<span class="pr">${usd(i.price)}</span></div>`;
+  }).join("");
+  return `<div class="info"><h4>Catalog results</h4><div class="items">${items}</div>
+    ${c.choose_why ? `<div class="why">“${esc(c.choose_why)}”</div>` : ""}
+    ${c.indexed?.mode === "rag" ? `<div class="kv">Indexed <b>${esc(c.indexed.articles.join(", "))}</b> · ${esc(c.indexed.sections)} sections</div>` : ""}
+    ${c.rag_note ? `<div class="kv">${esc(c.rag_note)}</div>` : ""}
+    ${c.offer ? `<div class="kv">Selling <b>${esc(c.offer.id)}</b> for <b>${usd(c.offer.price)} USDC</b> · ${esc(c.offer.questions_per_pass)} questions</div>` : ""}</div>`;
+}
+
+/* ---------- report ---------- */
+function reportView(r) {
+  if (!r) return `<div class="empty">The report is ready in the REPORT phase.</div>`;
+  const agents = r.agents || {}, pnl = r.pnl || {};
+  const net = (k) => pnl[k] ? `${pnl[k].net >= 0 ? "+" : "−"}${Math.abs(pnl[k].net).toFixed(2)}` : "—";
+  const kpis = `<div class="kpis">
+    <div class="kpi"><div class="l">${esc(agents.A?.name || "Agent A")} net</div><div class="v">${net("A")}</div></div>
+    <div class="kpi"><div class="l">${esc(agents.B?.name || "Agent B")} net</div><div class="v">${net("B")}</div></div>
+    <div class="kpi"><div class="l">Answers</div><div class="v">${esc(r.answers ?? 0)}</div></div>
+    <div class="kpi"><div class="l">Redirects</div><div class="v">${esc(r.redirects ?? 0)}</div></div></div>`;
+  const rows = Object.entries(pnl).map(([k, v]) => `<tr><td>${k === "A" ? `<span class="who-a">${esc(agents.A?.name || "Agent A")}</span>` : k === "B" ? `<span class="who-b">${esc(agents.B?.name || "Agent B")}</span>` : esc(k)}</td>
+    <td class="mono">${esc(agents[k]?.address || "")}</td><td class="num">${usd(v.spent)}</td><td class="num">${usd(v.earned)}</td><td class="num"><b>${usd(v.net)}</b></td></tr>`).join("");
+  const qa = (r.qa || []).map((q) => `<tr><td>${esc(q.question)}</td><td><span class="tag ${q.status === "answer" ? "ok" : ""}">${esc(q.status)}</span></td>
+    <td>${esc(q.answer || (q.status === "redirect" ? `→ ${q.article_id || q.url} (${usd(q.price)} USDC)` : q.reason || ""))}</td>
+    <td>${(q.sources || []).map((s) => `<span class="src">${esc(s.article_id)} · ${esc(s.section)}</span>`).join(" ")}</td></tr>`).join("");
+  const verified = (r.receipts || []).filter((x) => x.verified).length;
+  return kpis + `<div class="tablewrap"><table><tr><th>Agent</th><th>Wallet</th><th class="num">Spent</th><th class="num">Earned</th><th class="num">Net</th></tr>${rows}</table></div>
+    <h3>Questions and answers</h3>
+    ${qa ? `<div class="tablewrap"><table><tr><th>Question</th><th>Result</th><th>Answer</th><th>Sources</th></tr>${qa}</table></div>` : `<div class="empty">No questions</div>`}
+    <p class="kv">Receipts verified on chain: <b>${verified} of ${(r.receipts || []).length}</b></p>
+    <p class="sentence">${esc(r.sentence)}</p>`;
+}
+
+/* ---------- control panel ---------- */
+const NEXT_HINT = { CREATED: "Start search", SEARCH: "Next: Agent A chooses", CHOOSE: "Next: buy", APPROVAL: "Next: index", PAY: "Next: index the articles",
+  INDEX: "Next: publish the pass", PUBLISH: "Next: Agent B buys the pass", B_PASS: "Next: ask questions", QUESTIONS: "Next: report", REPORT: "Next: finish" };
+function renderControl(c) {
+  $("controlPanel").classList.remove("hidden");
+  const st = c.status;
+  const pill = { running: "live", approval: "wait", error: "bad", done: "done" }[st] || "";
+  $("status").className = "pill " + pill;
+  $("status").innerHTML = `<span class="dot"></span><span>${esc({ approval: "waiting for approval" }[st] || st)}</span>`;
+  $("phase").classList.toggle("hidden", !c.phase);
+  $("phase").textContent = c.phase ? `phase · ${c.phase}` : "";
+  const sl = $("statusline");
+  sl.className = "statusline" + (st === "error" ? " error" : "");
+  sl.innerHTML = (c.busy && st !== "approval" ? `<span class="spinner"></span>` : "") + `<span>${esc(c.message)}</span>`;
+  const free = !c.busy && st !== "approval";
+  const canSearch = c.phase === "CREATED" && st === "paused";
+  const retry = st === "error" && !c.busy && c.phase && c.phase !== "CREATED" && c.phase !== "DONE";
+  const canNext = retry || (st === "paused" && c.phase && c.phase !== "CREATED" && c.phase !== "DONE");
+  $("bCreate").disabled = !free;
+  $("bSearch").disabled = !canSearch;
+  $("bNext").disabled = !canNext;
+  $("bReport").disabled = !c.report;
+  $("bCreate").className = !c.phase || c.phase === "DONE" || st === "error" ? "primary" : "";
+  $("bSearch").className = canSearch ? "primary" : "";
+  $("bNext").className = canNext ? "primary" : "";
+  $("bNext").textContent = retry ? `Retry ${c.phase} ↻` : canNext && NEXT_HINT[c.phase] ? NEXT_HINT[c.phase] + " ▸" : "Next ▸";
+  renderApproval((c.approvals || [])[0]);
+  const canAsk = c.phase === "QUESTIONS" && st === "paused";
+  $("askBox").classList.toggle("hidden", !canAsk && !asking);
+  $("bAsk").disabled = $("bAuto").disabled = !canAsk || asking;
+  const asked = new Set((c.qa || []).map((q) => q.question));
+  const chipsHtml = (c.recommended || []).map((q) => `<button class="chip ${asked.has(q) ? "used" : ""}" data-q="${esc(q)}">${esc(q)}</button>`).join("");
+  if ($("chips").dataset.html !== chipsHtml) {
+    $("chips").dataset.html = chipsHtml; $("chips").innerHTML = chipsHtml;
+    $("chips").querySelectorAll(".chip").forEach((el) => el.onclick = () => ask({ question: el.dataset.q }));
+  }
+  $("choice").innerHTML = chosenOther() ? "" : choice(c);
+  const showRep = !!c.report && (showReport || c.phase === "REPORT" || c.phase === "DONE");
+  $("reportPanel").classList.toggle("hidden", !showRep);
+  if (showRep) $("report").innerHTML = reportView(c.report);
+}
+
+function stick(el, html) {
+  const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+  el.innerHTML = html;
+  if (atBottom) el.scrollTop = el.scrollHeight;
+}
+
+async function tick() {
+  try {
+    const r = await fetch("/api/control");
+    controlMode = r.ok; control = r.ok ? await r.json() : null;
+  } catch { controlMode = false; control = null; }
+  if (controlMode) renderControl(control);
+
+  // In control mode show the current run only; never an old run by accident.
+  const run = chosen || (controlMode ? control.run_id : null);
+  let s = null;
+  if (run || !controlMode) {
+    try { s = await (await fetch("/api/state" + (run ? "?run=" + encodeURIComponent(run) : ""))).json(); }
+    catch { $("status").innerHTML = `<span class="dot"></span><span>offline</span>`; return; }
+  }
+  if (!controlMode) {
+    $("status").className = "pill " + (s?.run_id && !s.finished ? "live" : "");
+    $("status").innerHTML = `<span class="dot"></span><span>${!s?.run_id ? "waiting for a run" : s.finished ? "finished" : "running"}</span>`;
+  }
+  const events = s?.events || [];
+  renderAgents(s);
+  renderSteps(s);
+  const key = (s?.run_id || "none") + ":" + events.length + ":" + (control?.qa?.length || 0) + ":" + (chosen || "");
+  if (key !== lastKey) {
+    lastKey = key;
+    (s?.receipts || []).forEach((r) => { r.ts = (events.find((e) => e.tx === r.tx_hash) || {}).ts; });
+    const evA = events.filter((e) => e.agent === "A"), evB = events.filter((e) => e.agent === "B");
+    $("countA").textContent = evA.length ? `${evA.length} steps` : "";
+    $("countB").textContent = evB.length ? `${evB.length} steps` : "";
+    stick($("feedA"), feed(evA, s?.explorer || ""));
+    stick($("feedB"), feed(evB, s?.explorer || ""));
+    $("chat").innerHTML = renderQA(events);
+    $("receipts").innerHTML = receipts(s);
+  }
+}
+tick();
+setInterval(tick, 1500);
+</script>
+</body>
+</html>

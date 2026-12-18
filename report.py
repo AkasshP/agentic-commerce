@@ -18,6 +18,7 @@ import rules
 import wallet
 from logkit import log_path
 
+DASHBOARD_EVENTS = {"agent_start", "agent_end", "say", "decide"}   # logged for dashboard.py, not tool calls
 OWN_AGENT_SENTENCE = "Trade between two agents built by this team, on Base Sepolia testnet. Not a real market."
 
 
@@ -37,7 +38,7 @@ def latest_run_id() -> str | None:
 
 def collect(run_id: str) -> dict:
     """Everything the report shows, as data (used by render() and run_trials.py)."""
-    lines = read_log(run_id)
+    lines = [l for l in read_log(run_id) if l["tool"] not in DASHBOARD_EVENTS]
     receipts, addresses, asks, errors = [], {}, defaultdict(lambda: defaultdict(int)), defaultdict(list)
 
     for line in lines:

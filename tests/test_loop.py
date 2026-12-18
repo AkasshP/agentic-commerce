@@ -417,6 +417,7 @@ def app(env, monkeypatch):
     monkeypatch.setattr(env.providers, "chat", lambda provider, *a: real_chat(
         "fake" if provider == "fake-b" else provider, *a))
     import main
+    monkeypatch.setattr(main, "load_dotenv", lambda *a, **k: None)   # never read the developer's real .env
     env.main = main
     return env
 
@@ -433,11 +434,55 @@ def test_demo_runs_a_then_b_and_stops_the_service(app, capsys):
     assert len(runs) == 1                                   # A and B share the demo run_id
 
 
-def test_refuses_when_both_agents_use_the_same_provider(app, monkeypatch, capsys):
+def test_refuses_when_both_agents_use_the_same_model(app, monkeypatch, capsys):
+    import os
     monkeypatch.setenv("AGENT_B_PROVIDER", "FAKE")
+    monkeypatch.setenv("AGENT_B_MODEL", os.environ["AGENT_A_MODEL"])
     assert app.main.main(["demo"]) == 2
-    assert "different AI providers" in capsys.readouterr().err
+    assert "different AI providers or different models" in capsys.readouterr().err
     assert app.providers.fake_calls == []
+
+
+def test_same_provider_with_different_models_is_allowed(app, monkeypatch):
+    monkeypatch.setenv("AGENT_A_PROVIDER", "nvidia")
+    monkeypatch.setenv("AGENT_A_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b")
+    monkeypatch.setenv("AGENT_B_PROVIDER", "nvidia")
+    monkeypatch.setenv("AGENT_B_MODEL", "nvidia/nemotron-3-ultra-550b-a55b")
+    s = app.main.agent_settings()
+    assert s["A"][0] == s["B"][0] == "nvidia" and s["A"][1] != s["B"][1]
+
+
+def test_ollama_provider_uses_openai_format_and_strips_think(env, monkeypatch):
+    seen = {}
+
+    class Msg:
+        content = "<think>plan the call</think>\nSearching now."
+        tool_calls = [type("TC", (), {"id": None, "function": type("F", (), {
+            "name": "search", "arguments": '{"q": "laptop"}'})()})()]
+
+    class Client:
+        class chat:
+            class completions:
+                @staticmethod
+                def create(**params):
+                    seen.update(params)
+                    return type("R", (), {"choices": [type("C", (), {"message": Msg()})()]})()
+
+    monkeypatch.setattr(env.providers, "_ollama", lambda: Client())
+    reply = env.providers.chat("ollama", "qwen3:8b", "sys", [{"role": "user", "content": "hi"}],
+                               [{"name": "search", "description": "d", "parameters": {"type": "object"}}])
+    assert reply.text == "Searching now."
+    assert reply.tool_calls[0].name == "search" and reply.tool_calls[0].args == {"q": "laptop"}
+    assert reply.tool_calls[0].id                              # Ollama may omit ids; we fill one in
+    assert seen["model"] == "qwen3:8b" and seen["messages"][0] == {"role": "system", "content": "sys"}
+    assert seen["tools"][0]["function"]["name"] == "search"
+
+
+def test_nvidia_provider_needs_a_key(env, monkeypatch):
+    monkeypatch.delenv("NVIDIA_API_KEY", raising=False)
+    monkeypatch.setattr(env.providers, "_nvidia_client", None)
+    with pytest.raises(env.providers.ProviderError, match="NVIDIA_API_KEY"):
+        env.providers.chat("nvidia", "nvidia/nemotron-3.5-lightning-30b-a3b", "", [{"role": "user", "content": "hi"}], [])
 
 
 def test_refuses_when_settings_are_missing(app, monkeypatch, capsys):
@@ -578,3 +623,166 @@ def test_trials_fail_on_unverified_payment(app):
     app.world.bad_tx.add("0xbad")
     import run_trials
     assert run_trials.failure_code(result, 0.50) == "NOT_PAID"
+
+
+# ---------------------------------------------------------------- dashboard.py
+
+def test_dashboard_state_works_out_starting_balances(env, monkeypatch):
+    import dashboard
+    a, b, site = "0x" + "a1" * 20, "0x" + "b2" * 20, "0x" + "c3" * 20
+    lines = [
+        {"ts": "t1", "run_id": "r", "agent": "A", "tool": "agent_start", "args": {"provider": "nvidia", "model": "m"},
+         "result": {"address": a}, "tx": None},
+        {"ts": "t2", "run_id": "r", "agent": "A", "tool": "propose_purchase", "args": {"id": "P-2"},
+         "result": {"status": "bought", "receipt": {"tx_hash": "0x1", "payer": a, "pay_to": site, "amount": 0.2}}, "tx": "0x1"},
+        {"ts": "t3", "run_id": "r", "agent": "B", "tool": "agent_start", "args": {"provider": "ollama", "model": "n"},
+         "result": {"address": b}, "tx": None},
+        {"ts": "t4", "run_id": "r", "agent": "B", "tool": "propose_purchase", "args": {"id": "R-1"},
+         "result": {"status": "bought", "receipt": {"tx_hash": "0x2", "payer": b, "pay_to": a, "amount": 0.1}}, "tx": "0x2"},
+        {"ts": "t5", "run_id": "r", "agent": "A", "tool": "agent_end", "args": {}, "result": {"status": "finished"}, "tx": None},
+    ]
+    monkeypatch.setattr(dashboard, "read_log", lambda run_id=None: lines)
+    monkeypatch.setattr(dashboard, "site_address", lambda: site)
+    monkeypatch.setattr(dashboard, "usdc_balance", lambda addr: {a: 4.9, b: 0.9, site: 0.2}[addr])
+    s = dashboard.build_state("r")
+    assert s["balances"]["A"]["start"] == 5.0 and s["balances"]["B"]["start"] == 1.0
+    assert s["balances"]["site"]["start"] == 0.0
+    assert s["agents"]["A"]["status"] == "finished" and s["agents"]["B"]["status"] == "running"
+    assert s["finished"] is False and len(s["receipts"]) == 2
+
+
+def test_report_ignores_dashboard_events(env, monkeypatch):
+    import report
+    lines = [{"ts": "t", "run_id": "r", "agent": "A", "tool": t, "args": {}, "result": {"text": "x"}, "tx": None}
+             for t in ("agent_start", "say", "agent_end")]
+    monkeypatch.setattr(report, "read_log", lambda run_id=None: lines)
+    assert report.collect("r")["agents"] == []
+
+
+# ---------------------------------------------------------------- UI approvals (part 2)
+
+def _real_ask_human(item_id, price, input_fn=input):
+    """Same contract as rules.ask_human: only "y"/"yes" approves."""
+    return str(input_fn(f"Approve buying {item_id} for {price:.2f} USDC? [y/n] ")).strip().lower() in ("y", "yes")
+
+
+@pytest.fixture
+def ui(env, monkeypatch):
+    from agent import approvals
+    monkeypatch.setenv("APPROVAL_MODE", "ui")
+    monkeypatch.setattr(env.tools.rules, "ask_human", _real_ask_human)
+    book = approvals.Book()
+    monkeypatch.setattr(approvals, "BOOK", book)
+    env.book = book
+    return env
+
+
+def _decide_when_shown(book, approve, seen):
+    import threading
+
+    def run():
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            cards = book.pending()
+            if cards:
+                seen.append(cards[0])
+                book.decide(cards[0]["id"], approve)
+                return
+            time.sleep(0.01)
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    return t
+
+
+def _a_state(env, run_id="ui-run"):
+    st = env.tools.rules.RunState(agent="A", task_budget=0.50, seen={})
+    env.tools.start_run("A", st, run_id, "fake", "m")
+    env.tools.dispatch("A", st, "search_articles", {"query": "laptop", "max_price": 0.5})
+    env.tools.dispatch("A", st, "get_preview", {"id": "P-2"})
+    return st
+
+
+def test_ui_approval_card_then_payment(ui):
+    st, seen = _a_state(ui), []
+    t = _decide_when_shown(ui.book, True, seen)
+    r = ui.tools.dispatch("A", st, "propose_purchase", {"id": "P-2", "price": 0.20})
+    t.join()
+    assert r["status"] == "bought"
+    card = seen[0]
+    assert {k: card[k] for k in ("item", "title", "price", "pay_to", "network", "wallet")} == {
+        "item": "P-2", "title": "Beginner laptops under $800", "price": 0.20, "pay_to": SITE_PAY_TO,
+        "network": NET, "wallet": A_ADDRESS}
+    assert ui.world.payments == [(A_ADDRESS, SITE_PAY_TO, 0.20, "http://localhost:8000/articles/P-2")]
+
+
+def test_ui_deny_means_no_payment(ui):
+    st, seen = _a_state(ui), []
+    t = _decide_when_shown(ui.book, False, seen)
+    r = ui.tools.dispatch("A", st, "propose_purchase", {"id": "P-2", "price": 0.20})
+    t.join()
+    assert r["error"] == "APPROVAL_DENIED"
+    assert ui.world.payments == [] and st.spent == 0
+    assert ui.book.all()[0]["status"] == "denied"
+
+
+def test_ui_approval_timeout_means_no_payment(ui, monkeypatch):
+    monkeypatch.setenv("APPROVAL_TIMEOUT", "1")
+    st = _a_state(ui)
+    r = ui.tools.dispatch("A", st, "propose_purchase", {"id": "P-2", "price": 0.20})
+    assert r["error"] == "APPROVAL_DENIED" and ui.world.payments == []
+    assert ui.book.all()[0]["status"] == "timeout"
+
+
+def test_cheap_purchase_needs_no_card(ui):
+    ui.world.articles["P-1"] = "Laptop X and Laptop Y."
+    ui.world.previews["P-1"] = {**ui.world.previews["P-2"], "id": "P-1", "price": 0.02, "answers_allowed": False}
+    st = _a_state(ui)
+    ui.tools.dispatch("A", st, "search_articles", {"query": "short", "max_price": 0.05})
+    r = ui.tools.dispatch("A", st, "propose_purchase", {"id": "P-1", "price": 0.02})
+    assert ui.book.all() == []
+    assert r["status"] == "bought"
+
+
+def test_agent_tools_cannot_approve(ui):
+    import inspect
+    for role in ("A", "B"):
+        assert not [s for s in ui.tools.schemas(role) if "approv" in s["name"].lower()]
+    st = _a_state(ui)
+    for name in ("approve", "approvals", "decide"):
+        assert ui.tools.dispatch("A", st, name, {"id": "P-2"})["error"] == "UNKNOWN_TOOL"
+    assert "decide(" not in inspect.getsource(ui.tools)          # tools only ever request()
+
+
+def test_price_change_after_approval_still_fails(ui, monkeypatch):
+    """The 402 asks 0.45 after the human approved 0.20: wallet.buy's check_402 stops it."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("real_rules_for_test", os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "rules.py"))
+    real_rules = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, "config", __import__("types").SimpleNamespace(
+        load_network=lambda: __import__("types").SimpleNamespace(name="base-sepolia", caip2=NET)))
+    spec.loader.exec_module(real_rules)
+    fake_rules = ui.tools.rules
+
+    def buy(self, url, approved_price, approved_pay_to, method="GET", json=None):
+        try:
+            real_rules.check_402(approved_price, approved_pay_to, 0.45, approved_pay_to, NET)
+        except real_rules.RuleError as e:
+            raise fake_rules.RuleError(e.code, e.detail)
+        raise AssertionError("signed a changed 402")
+
+    monkeypatch.setattr(ui.tools.wallet_mod.Wallet, "buy", buy)
+    st, seen = _a_state(ui), []
+    t = _decide_when_shown(ui.book, True, seen)
+    r = ui.tools.dispatch("A", st, "propose_purchase", {"id": "P-2", "price": 0.20})
+    t.join()
+    assert seen and r["error"] == "PRICE_MISMATCH" and st.spent == 0
+
+
+def test_ollama_tool_call_written_as_text_becomes_a_real_call(env):
+    from agent import providers
+    text = 'I will buy R-1.\n{"name": "propose_purchase", "parameters": {"id": "R-1", "price": 0.1}}'
+    rest, calls = providers._text_tool_calls(text, {"propose_purchase"})
+    assert [(c.name, c.args) for c in calls] == [("propose_purchase", {"id": "R-1", "price": 0.1})]
+    assert rest == "I will buy R-1."
+    assert providers._text_tool_calls('{"name": "pay_now", "parameters": {}}', {"propose_purchase"})[1] == []

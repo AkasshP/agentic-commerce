@@ -29,12 +29,14 @@ import chain_check
 import config
 import rules
 import wallet as wallet_mod
+from agent import approvals
 from logkit import log_event
 
 TOOLS_A = ["search_articles", "get_preview", "propose_purchase", "start_answer_service", "finish"]
 TOOLS_B = ["search_articles", "get_preview", "propose_purchase", "ask", "finish"]
 
 HTTP_TIMEOUT = 10.0
+ASK_TIMEOUT = 150.0      # an answer is retrieval + up to two model calls on the seller's side
 SERVICE_START_TIMEOUT = 15.0
 SERVICE_SCRIPT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "agent_a_service.py")
 
@@ -117,6 +119,7 @@ class _Run:
     model: str
     network: object          # config.Network
     wallet: object = None    # created on first purchase; never shown to the model
+    key_env: str = ""        # NAME of the env var holding this agent's key (wallet pool)
     previews: dict = field(default_factory=dict)
     articles: dict = field(default_factory=dict)
     purchases: list = field(default_factory=list)
@@ -127,14 +130,28 @@ _runs: dict[int, _Run] = {}
 service_process: subprocess.Popen | None = None
 
 
-def start_run(role: str, state, run_id: str, provider: str, model: str) -> None:
+def start_run(role: str, state, run_id: str, provider: str, model: str, key_env: str | None = None) -> None:
+    """key_env: env var NAME of the agent's pool wallet (agent/wallets.py); default AGENT_<role>_PRIVATE_KEY."""
     _role_tools(role)
     state.spent_total = max(state.spent_total, _load_spent_total(role))
-    _runs[id(state)] = _Run(role, state, run_id, provider, model, config.load_network())
+    _runs[id(state)] = _Run(role, state, run_id, provider, model, config.load_network(),
+                            key_env=key_env or f"AGENT_{role}_PRIVATE_KEY")
 
 
 def end_run(state) -> None:
     _runs.pop(id(state), None)
+
+
+def bought_articles(state) -> dict:
+    """{id: {"id","title","text"}} bought and checked in this run. For the orchestrator only:
+    article text must never go to the UI, an API response or the log."""
+    run = _runs.get(id(state))
+    return {k: dict(v) for k, v in run.articles.items()} if run else {}
+
+
+def previews_seen(state) -> dict:
+    run = _runs.get(id(state))
+    return dict(run.previews) if run else {}
 
 
 def _spent_file(role: str) -> str:
@@ -198,9 +215,16 @@ def _for_log(run: _Run | None, result: dict, tx: str | None) -> dict:
     return logged
 
 
+# Names small models use instead of ours ("purchase": "R-1"); only for ids and queries, never prices.
+_ALIASES = {"id": ("item_id", "article_id", "purchase", "item"), "query": ("q", "search", "keywords")}
+
+
 def _arg(args: dict, key: str, kind=str):
     if key not in args:
-        raise _ToolError("BAD_ARGS", f"missing argument: {key}")
+        alias = next((a for a in _ALIASES.get(key, ()) if a in args), None)
+        if alias is None:
+            raise _ToolError("BAD_ARGS", f"missing argument: {key}")
+        args[key] = args[alias]
     try:
         return kind(args[key])
     except (TypeError, ValueError):
@@ -281,18 +305,19 @@ def _propose_purchase(run: _Run, args: dict) -> dict:
     st = run.state
 
     entry = rules.check_purchase(st, item_id, price)
-    if rules.needs_approval(price) and not rules.ask_human(item_id, price):
-        raise rules.RuleError("APPROVAL_DENIED", f"human said no to {item_id} at {price}")
-
     is_pass = entry.get("kind") == "pass"
     pay_to = entry["pay_to"]
+    if run.wallet is None:
+        run.wallet = wallet_mod.Wallet(run.key_env)   # creating it signs nothing
+    if rules.needs_approval(price) and not _human_approves(run, entry, item_id, price):
+        raise rules.RuleError("APPROVAL_DENIED", f"human said no to {item_id} at {price}")
+
     if is_pass:
         url, method = f"{config.SERVICE_URL}/pass", "POST"
     else:
         url, method = f"{config.SITE_URL}/articles/{item_id}", "GET"
 
-    if run.wallet is None:
-        run.wallet = wallet_mod.Wallet(f"AGENT_{run.role}_PRIVATE_KEY")
+    # wallet.buy runs rules.check_402 with the APPROVED price and pay-to: a changed 402 fails.
     body, receipt = run.wallet.buy(url, price, pay_to, method=method)
 
     chain_check.verify(receipt, run.wallet.address, pay_to, price)
@@ -317,6 +342,19 @@ def _propose_purchase(run: _Run, args: dict) -> dict:
         return {"error": e.code, "detail": getattr(e, "detail", "") or str(e), **paid}
     run.articles[item_id] = {"id": item_id, "title": body.get("title", ""), "text": text}
     return {"status": "bought", "id": item_id, "title": body.get("title", ""), "text": text, **paid}
+
+
+def _human_approves(run: _Run, entry: dict, item_id: str, price: float) -> bool:
+    """rules.ask_human decides. In UI mode its answer comes from an approval card (agent/approvals.py),
+    which only POST /approvals/{id} can settle. Nothing an agent sends can approve."""
+    if approvals.mode() != "ui":
+        return rules.ask_human(item_id, price)
+    title = (run.previews.get(item_id) or {}).get("title") or entry.get("title", "")
+    card = {"run_id": run.run_id, "agent": run.role, "item": item_id, "title": title, "price": price,
+            "pay_to": entry["pay_to"], "network": entry.get("network") or run.network.caip2,
+            "wallet": run.wallet.address}
+    approved = approvals.BOOK.request(card)
+    return rules.ask_human(item_id, price, input_fn=lambda _prompt: "y" if approved else "n")
 
 
 def _start_answer_service(run: _Run, args: dict) -> dict:
@@ -345,8 +383,18 @@ def _start_answer_service(run: _Run, args: dict) -> dict:
     cmd = [sys.executable, SERVICE_SCRIPT, "--article", article_path, "--price", str(price),
            "--pay-to", run.wallet.address, "--provider", run.provider, "--model", run.model,
            "--port", port]
+    return _spawn_service(run, cmd, run_dir)
+
+
+def _spawn_service(run: _Run, cmd: list, run_dir: str, cwd: str | None = None) -> dict:
+    global service_process
+    stop_answer_service()
+    old = _fetch_offer()
+    if old is not None:   # something else (an earlier run's service) still holds the port
+        raise _ToolError("SERVICE_PORT_BUSY", f"another answer service is already running at {config.SERVICE_URL} "
+                         f"(offer {old.get('id')} at {old.get('price')} USDC); stop it and try again")
     log = open(os.path.join(run_dir, "service.log"), "ab")
-    service_process = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT)
+    service_process = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, cwd=cwd)
     log.close()
 
     deadline = time.monotonic() + SERVICE_START_TIMEOUT
@@ -362,6 +410,48 @@ def _start_answer_service(run: _Run, args: dict) -> dict:
         time.sleep(0.3)
     stop_answer_service()
     raise _ToolError("SERVICE_ERROR", "answer service did not start in time")
+
+
+ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def start_rag_service(state, ids: list, price: float, store_path: str) -> dict:
+    """Publish one answer pass over several bought articles (rag/service.py). Called by the
+    orchestrator, not a model tool: same checks as start_answer_service for EVERY article
+    (verified receipt, answers allowed, pass price range), counted and logged like a tool call."""
+    run = _runs.get(id(state))
+    args = {"ids": list(ids), "price": price, "mode": "rag"}
+    try:
+        if run is None:
+            raise _ToolError("NO_RUN", "start_run() was not called for this state")
+        rules.count_tool_call(state)
+        if run.role != "A":
+            raise _ToolError("UNKNOWN_TOOL", "only Agent A sells answers")
+        if not ids:
+            raise rules.RuleError("ANSWER_NOT_ALLOWED", "no articles to sell answers about")
+        for item_id in ids:
+            preview = run.previews.get(item_id) or _preview(run, item_id)
+            run.previews[item_id] = preview
+            rules.check_service_start(state, item_id, price, preview)
+            if item_id not in run.articles:
+                raise rules.RuleError("ANSWER_NOT_ALLOWED", f"{item_id} was not bought and checked in this run")
+        if service_process is not None and service_process.poll() is None:
+            raise _ToolError("SERVICE_ERROR", "answer service is already running")
+        run_dir = os.path.join(config.RUNS_DIR, run.run_id)
+        os.makedirs(run_dir, exist_ok=True)
+        port = config.SERVICE_URL.rsplit(":", 1)[-1].strip("/")
+        cmd = [sys.executable, "-m", "rag.service", "--store-path", os.path.abspath(store_path),
+               "--price", str(price), "--pay-to", run.wallet.address, "--provider", run.provider,
+               "--model", run.model, "--port", port]
+        result = _spawn_service(run, cmd, os.path.abspath(run_dir), cwd=ROOT_DIR)
+    except rules.RuleError as e:
+        result = {"error": e.code, "detail": getattr(e, "detail", "") or str(e)}
+    except _ToolError as e:
+        result = {"error": e.code, "detail": e.detail}
+    except httpx.HTTPError as e:
+        result = {"error": "HTTP_ERROR", "detail": f"{type(e).__name__}: {e}"}
+    log_event(run.run_id if run else "", run.role if run else "A", "start_answer_service", args, result)
+    return result
 
 
 def stop_answer_service() -> None:
@@ -381,7 +471,7 @@ def _ask(run: _Run, args: dict) -> dict:
     token = _arg(args, "pass_token")
     question = _arg(args, "question")
     r = httpx.post(f"{config.SERVICE_URL}/ask", json={"pass_token": token, "question": question},
-                   timeout=60.0)
+                   timeout=ASK_TIMEOUT)
     if r.status_code == 401:
         raise rules.RuleError("BAD_TOKEN", "pass token not accepted")
     r.raise_for_status()
