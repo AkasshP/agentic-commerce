@@ -3,6 +3,9 @@
 Agent A pays once to read a paid article, then sells cheap 3-question passes to Agent B. All
 payments are real x402 payments in test USDC on Base Sepolia. See `ARCHITECTURE.md` for the design.
 
+**How to run:** see [How to run the project (start to finish)](#how-to-run-the-project-start-to-finish)
+below. It covers installation, keys, the team's test wallets, `.env`, ports and the start commands.
+
 Each person writes only their own section.
 
 ## Akassh — Agent brain and reporting
