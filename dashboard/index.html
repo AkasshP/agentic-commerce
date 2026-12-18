@@ -3,37 +3,61 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Agentic Commerce · live run</title>
+<title>Agentic Commerce · control</title>
 <style>
   :root {
     --bg: #f6f7f9; --panel: #ffffff; --ink: #16181d; --muted: #6b7280; --line: #e5e7eb;
     --a: #2563eb; --a-soft: #eff4ff; --b: #9333ea; --b-soft: #f6efff; --site: #0f766e;
-    --ok: #15803d; --bad: #b91c1c; --warn: #b45309;
+    --ok: #15803d; --bad: #b91c1c; --warn: #b45309; --warn-soft: #fff7e6;
   }
   @media (prefers-color-scheme: dark) {
     :root { --bg: #0f1115; --panel: #171a21; --ink: #e8eaee; --muted: #9aa1ad; --line: #2a2f3a;
-            --a-soft: #172036; --b-soft: #241a33; --ok: #4ade80; --bad: #f87171; --warn: #fbbf24; }
+            --a-soft: #172036; --b-soft: #241a33; --ok: #4ade80; --bad: #f87171; --warn: #fbbf24; --warn-soft: #2a2213; }
   }
   * { box-sizing: border-box; }
   body { margin: 0; font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
          background: var(--bg); color: var(--ink); }
   header { display: flex; align-items: center; gap: 12px; padding: 14px 24px; border-bottom: 1px solid var(--line);
-           background: var(--panel); position: sticky; top: 0; z-index: 2; flex-wrap: wrap; }
+           background: var(--panel); position: sticky; top: 0; z-index: 3; flex-wrap: wrap; }
   header h1 { font-size: 16px; margin: 0 8px 0 0; }
   .pill { padding: 2px 10px; border-radius: 999px; font-size: 12px; border: 1px solid var(--line); color: var(--muted); }
   .pill.live { color: var(--ok); border-color: currentColor; }
   .pill.live::before { content: "●"; margin-right: 6px; animation: blink 1.2s infinite; }
+  .pill.wait { color: var(--warn); border-color: currentColor; }
+  .pill.bad { color: var(--bad); border-color: currentColor; }
   @keyframes blink { 50% { opacity: .25; } }
-  select { font: inherit; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); }
+  select, input, textarea { font: inherit; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--line);
+                            background: var(--panel); color: var(--ink); }
+  button { font: inherit; padding: 7px 14px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel);
+           color: var(--ink); cursor: pointer; }
+  button.primary { background: var(--a); border-color: var(--a); color: #fff; }
+  button.ok { background: var(--ok); border-color: var(--ok); color: #fff; }
+  button.no { border-color: var(--bad); color: var(--bad); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
   .spacer { flex: 1; }
   main { padding: 20px 24px 40px; max-width: 1400px; margin: 0 auto; display: grid; gap: 18px; }
   .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
   .panel h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 12px; }
+  .hidden { display: none !important; }
 
-  .wallets { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }
+  .controls { display: grid; grid-template-columns: 1fr 140px auto; gap: 10px; align-items: end; }
+  .controls label { font-size: 12px; color: var(--muted); display: block; margin-bottom: 4px; }
+  .controls textarea { width: 100%; min-height: 38px; resize: vertical; }
+  .controls input { width: 100%; }
+  .btns { display: flex; gap: 8px; flex-wrap: wrap; }
+  .msg { margin-top: 10px; color: var(--muted); }
+  .msg b { color: var(--ink); }
+  @media (max-width: 900px) { .controls { grid-template-columns: 1fr; } }
+
+  .approval { border: 2px solid var(--warn); background: var(--warn-soft); }
+  .approval dl { display: grid; grid-template-columns: 130px 1fr; gap: 4px 12px; margin: 0 0 12px; }
+  .approval dt { color: var(--muted); } .approval dd { margin: 0; word-break: break-all; }
+
+  .wallets { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
   .wallet { border-left: 4px solid var(--line); }
   .wallet.A { border-left-color: var(--a); } .wallet.B { border-left-color: var(--b); } .wallet.site { border-left-color: var(--site); }
   .wallet .who { font-weight: 600; } .wallet .model { color: var(--muted); font-size: 12px; }
+  .wallet .goal { font-size: 12px; margin-top: 4px; }
   .wallet .nums { display: flex; gap: 18px; margin-top: 10px; align-items: baseline; }
   .wallet .big { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
   .wallet .lbl { font-size: 11px; color: var(--muted); text-transform: uppercase; }
@@ -44,9 +68,10 @@
   .steps { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; }
   .step { padding: 10px; border-radius: 8px; border: 1px dashed var(--line); color: var(--muted); font-size: 12px; }
   .step b { display: block; font-size: 13px; color: inherit; }
+  .step .ph { font: 10px ui-monospace, Menlo, monospace; margin-top: 4px; }
   .step.done { border-style: solid; color: var(--ink); background: var(--a-soft); border-color: transparent; }
   .step.done.bstep { background: var(--b-soft); }
-  .step.now { outline: 2px solid var(--a); }
+  .step.now { outline: 2px solid var(--a); color: var(--ink); }
   @media (max-width: 900px) { .steps { grid-template-columns: repeat(2, 1fr); } }
 
   .cols { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 18px; align-items: start; }
@@ -61,33 +86,62 @@
   .tag { font-size: 11px; padding: 0 6px; border-radius: 4px; background: var(--bg); color: var(--muted); }
   a { color: var(--a); }
 
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+  .chip { padding: 4px 10px; border-radius: 999px; border: 1px solid var(--b); color: var(--ink); background: var(--b-soft);
+          font-size: 12px; cursor: pointer; }
+  .chip.used { opacity: .45; }
+  .askrow { display: flex; gap: 6px; margin-bottom: 10px; } .askrow input { flex: 1; }
   .chat { display: flex; flex-direction: column; gap: 10px; max-height: 560px; overflow-y: auto; }
-  .bubble { max-width: 88%; padding: 8px 12px; border-radius: 12px; }
-  .bubble .who { font-size: 11px; color: var(--muted); margin-bottom: 2px; }
-  .q { align-self: flex-start; background: var(--b-soft); border-top-left-radius: 2px; }
-  .ans { align-self: flex-end; background: var(--a-soft); border-top-right-radius: 2px; }
-  .ans.redirect { outline: 1px solid var(--warn); }
-  .meter { display: flex; gap: 4px; margin-bottom: 10px; }
+  .card { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+  .card .q { font-weight: 600; margin-bottom: 4px; }
+  .card .meta { font-size: 11px; color: var(--muted); margin-top: 6px; }
+  .card.answer { border-left: 4px solid var(--a); }
+  .card.redirect { border-left: 4px solid var(--warn); }
+  .card.none { border-left: 4px solid var(--muted); }
+  .src { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--a-soft); margin: 2px 4px 0 0; }
+  .meter { display: flex; gap: 4px; margin-bottom: 10px; align-items: center; }
   .meter span { flex: 1; height: 6px; border-radius: 3px; background: var(--line); }
   .meter span.used { background: var(--a); }
   .empty { color: var(--muted); padding: 20px 0; text-align: center; }
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
   th { color: var(--muted); font-weight: 500; font-size: 12px; }
   td.mono { font: 12px ui-monospace, Menlo, monospace; }
+  .list { margin: 0; padding-left: 18px; } .list li { margin: 3px 0; }
+  .sentence { font-style: italic; border-left: 3px solid var(--muted); padding-left: 10px; color: var(--muted); }
 </style>
 </head>
 <body>
 <header>
-  <h1>Agentic Commerce · live run</h1>
-  <span class="pill" id="net">network</span>
+  <h1>Agentic Commerce</h1>
+  <span class="pill" id="net">Base Sepolia · testnet tokens</span>
   <span class="pill" id="status">waiting</span>
+  <span class="pill hidden" id="phase"></span>
   <span class="spacer"></span>
   <label class="pill" style="border:none">Run</label>
   <select id="run"></select>
 </header>
 
 <main>
+  <section class="panel hidden" id="controlPanel">
+    <h2>Control</h2>
+    <div class="controls">
+      <div><label for="task">Task prompt</label>
+        <textarea id="task">Find the best beginner laptop under $800 for a student: its battery life and weight.</textarea></div>
+      <div><label for="budget">Budget per agent (USDC, max 0.50)</label>
+        <input id="budget" type="number" min="0.01" max="0.50" step="0.01" value="0.50"></div>
+      <div class="btns">
+        <button class="primary" id="bCreate">Create agents</button>
+        <button id="bSearch">Start search</button>
+        <button id="bNext">Next ▸</button>
+        <button id="bReport">Report</button>
+      </div>
+    </div>
+    <div class="msg" id="msg"></div>
+  </section>
+
+  <section class="panel approval hidden" id="approvalPanel"></section>
+
   <section class="wallets" id="wallets"></section>
 
   <section class="panel">
@@ -96,8 +150,15 @@
   </section>
 
   <section class="cols">
-    <div class="panel"><h2 style="color:var(--a)">Agent A · buys the article, sells answers</h2><div class="feed" id="feedA"></div></div>
-    <div class="panel"><h2>Q&amp;A · Agent B asks, Agent A answers</h2><div id="meter" class="meter"></div><div class="chat" id="chat"></div></div>
+    <div class="panel"><h2 style="color:var(--a)">Agent A · buys articles, sells answers</h2>
+      <div id="choice"></div><div class="feed" id="feedA"></div></div>
+    <div class="panel"><h2>Q&amp;A · Agent B asks, Agent A answers</h2>
+      <div id="askBox" class="hidden">
+        <div class="chips" id="chips"></div>
+        <div class="askrow"><input id="question" placeholder="Type a question for Agent A">
+          <button id="bAsk">Ask</button><button id="bAuto" title="Agent B picks a question">Let B choose</button></div>
+      </div>
+      <div id="meter" class="meter"></div><div class="chat" id="chat"></div></div>
     <div class="panel"><h2 style="color:var(--b)">Agent B · buys a pass, asks questions</h2><div class="feed" id="feedB"></div></div>
   </section>
 
@@ -105,6 +166,8 @@
     <h2>Payments (test USDC, checked on chain by the agents)</h2>
     <div id="receipts"></div>
   </section>
+
+  <section class="panel hidden" id="reportPanel"><h2>Report</h2><div id="report"></div></section>
 </main>
 
 <script>
@@ -112,29 +175,50 @@ const $ = (id) => document.getElementById(id);
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const usd = (n) => n == null ? "—" : Number(n).toFixed(2);
 const time = (ts) => (ts || "").slice(11, 19);
-let chosen = null, lastCount = -1;
+let chosen = null, lastKey = "", control = null, controlMode = false, showReport = false, asking = false;
 
-$("run").addEventListener("change", (e) => { chosen = e.target.value; lastCount = -1; tick(); });
+$("run").addEventListener("change", (e) => { chosen = e.target.value; lastKey = ""; tick(); });
 
-function walletCard(key, label, info, agent, cls) {
-  const d = info && info.now != null && info.start != null ? info.now - info.start : null;
+async function post(path, body) {
+  const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) { $("msg").innerHTML = `<b style="color:var(--bad)">${esc(data.detail || r.statusText)}</b>`; throw new Error(data.detail); }
+  return data;
+}
+$("bCreate").onclick = () => { chosen = null; post("/api/agents", { task: $("task").value, budget: parseFloat($("budget").value) }).then(tick); };
+$("bSearch").onclick = () => post("/api/start-search").then(tick);
+$("bNext").onclick = () => post("/api/next").then(tick);
+$("bReport").onclick = () => { showReport = !showReport; tick(); };
+$("bAsk").onclick = () => ask({ question: $("question").value });
+$("bAuto").onclick = () => ask({ auto: true });
+$("question").addEventListener("keydown", (e) => { if (e.key === "Enter") ask({ question: $("question").value }); });
+function ask(body) {
+  if (asking) return; asking = true;
+  $("bAsk").disabled = $("bAuto").disabled = true;
+  post("/api/ask", body).then(() => { $("question").value = ""; }).finally(() => { asking = false; tick(); });
+}
+function decide(id, approve) { post(`/approvals/${encodeURIComponent(id)}`, { approve }).then(tick); }
+
+function walletCard(label, info, agent, cls, extra) {
+  const start = info?.start ?? agent?.balance ?? null, now = agent?.balance ?? info?.now ?? null;
+  const d = start != null && now != null ? now - start : null;
   const delta = d == null || Math.abs(d) < 1e-9 ? `<span class="delta">±0.00</span>`
     : `<span class="delta ${d > 0 ? "up" : "down"}">${d > 0 ? "+" : ""}${d.toFixed(2)}</span>`;
-  const model = agent ? `${esc(agent.provider)} · ${esc(agent.model)}` : (key === "site" ? "Paywall site (sells articles)" : "not started");
   return `<div class="panel wallet ${cls}">
-    <div class="who">${label}</div><div class="model">${model}</div>
+    <div class="who">${label}</div><div class="model">${extra}</div>
+    ${agent?.goal ? `<div class="goal">${esc(agent.goal)}${agent.max_budget != null ? ` · budget ${usd(agent.max_budget)} USDC` : ""}</div>` : ""}
     <div class="nums">
-      <div><div class="lbl">Start</div><div class="big">${usd(info?.start)}</div></div>
-      <div><div class="lbl">Now</div><div class="big">${usd(info?.now)}</div></div>
+      <div><div class="lbl">Start</div><div class="big">${usd(start)}</div></div>
+      <div><div class="lbl">Now</div><div class="big">${usd(now)}</div></div>
       <div><div class="lbl">Change</div><div class="big">${delta}</div></div>
     </div>
-    <div class="addr">${info ? esc(info.address) : ""}</div>
+    <div class="addr">${esc(agent?.address || info?.address || "")}</div>
   </div>`;
 }
 
 function describe(e) {
   const a = e.args || {}, r = e.result || {};
-  if (e.tool === "agent_start") return ["Started", `Task: ${esc(a.task)}`];
+  if (e.tool === "agent_start") return ["Started", `${a.name ? esc(a.name) + " · " : ""}Task: ${esc(a.task)}`];
   if (e.tool === "agent_end") return ["Stopped", `Status: <b>${esc(r.status)}</b>`];
   if (e.tool === "say") return ["Model says", esc(r.text)];
   if (r.error) return [e.tool, `<b>${esc(r.error)}</b> ${esc(r.detail)}`];
@@ -144,10 +228,10 @@ function describe(e) {
       return ["Searched", `“${esc(a.query)}” up to ${usd(a.max_price)} USDC → ${items}`];
     }
     case "get_preview": return ["Read free preview", `${esc(a.id)}: ${esc(r.title || r.summary || "")} · ${usd(r.price)} USDC`];
-    case "propose_purchase": return ["Paid", `Bought <b>${esc(a.id)}</b> for ${usd(r.price)} USDC${r.title ? " · " + esc(r.title) : ""}${r.pass_token ? " · pass with " + esc(r.questions_per_pass) + " questions" : ""}`];
+    case "propose_purchase": return ["Paid", `Bought <b>${esc(a.id)}</b> for ${usd(r.price)} USDC${r.title ? " · " + esc(r.title) : ""}${r.questions_per_pass ? " · pass with " + esc(r.questions_per_pass) + " questions" : ""}`];
     case "start_answer_service": {
       const o = r.offer || {};
-      return ["Opened Q&A service", `Selling pass ${esc(o.id || "R-1")} for ${usd(o.price)} USDC · ${esc(o.questions || o.questions_per_pass || 3)} questions`];
+      return ["Opened Q&A service", `Selling pass ${esc(o.id || "R-1")} for ${usd(o.price)} USDC · ${esc(o.questions_per_pass || 3)} questions`];
     }
     case "ask": return ["Asked Agent A", `${esc(a.question)} → <b>${esc(r.status)}</b>`];
     case "finish": return ["Finished", esc(r.summary)];
@@ -162,52 +246,103 @@ function feed(events, explorer) {
     const cls = e.tool === "say" ? "say" : e.result?.error ? "err" : e.tx ? "money" : "";
     const tx = e.tx ? ` · <a href="${esc(explorer + e.tx)}" target="_blank" rel="noopener">tx ↗</a>` : "";
     return `<div class="ev ${cls}"><div class="top"><span class="tool">${esc(title)}</span>
-      ${e.tool !== title.toLowerCase() && !["say","agent_start","agent_end"].includes(e.tool) ? `<span class="tag">${esc(e.tool)}</span>` : ""}
+      ${!["say","agent_start","agent_end"].includes(e.tool) ? `<span class="tag">${esc(e.tool)}</span>` : ""}
       <span class="ts">${time(e.ts)}</span></div><div class="body">${body}${tx}</div></div>`;
   }).join("");
 }
 
-function steps(s) {
-  const ev = s.events, has = (agent, tool, ok = true) => ev.some((e) => e.agent === agent && e.tool === tool && (!ok || !e.result?.error));
-  const list = [
-    ["Agent A starts", "uses its model to look for articles", has("A", "search_articles", false), false],
-    ["A pays for the article", "test USDC to the site", ev.some((e) => e.agent === "A" && e.tool === "propose_purchase" && e.tx), false],
-    ["A opens Q&A", "sells a cheap answer pass", has("A", "start_answer_service"), false],
-    ["Agent B pays A", "buys the pass", ev.some((e) => e.agent === "B" && e.tool === "propose_purchase" && e.tx), true],
-    ["B asks questions", "A answers from the article", has("B", "ask"), true],
-    ["Done", "both agents finished", s.finished, true],
-  ];
-  const firstOpen = list.findIndex((x) => !x[2]);
-  return list.map(([t, sub, done, b], i) =>
-    `<div class="step ${done ? "done" : ""} ${b ? "bstep" : ""} ${i === firstOpen && !s.finished && ev.length ? "now" : ""}"><b>${i + 1}. ${t}</b>${sub}</div>`).join("");
-}
+const STEPS = [
+  ["Agents search", "model picks articles from our catalog", ["CREATED", "SEARCH", "CHOOSE"], false],
+  ["A pays for articles", "approval over 0.10, test USDC to the site", ["APPROVAL", "PAY"], false],
+  ["A publishes Q&A", "indexes articles, sells a pass", ["INDEX", "PUBLISH"], false],
+  ["Agent B pays A", "buys the pass", ["B_PASS"], true],
+  ["B asks questions", "A answers from the articles", ["QUESTIONS"], true],
+  ["Report", "P&L and receipts", ["REPORT", "DONE"], true],
+];
 
-function chat(events) {
-  const asks = events.filter((e) => e.agent === "B" && e.tool === "ask");
-  const answered = asks.filter((e) => e.result?.status === "answer").length;
-  $("meter").innerHTML = [0, 1, 2].map((i) => `<span class="${i < answered ? "used" : ""}"></span>`).join("")
-    + `<small style="margin-left:8px;color:var(--muted)">${answered}/3 answers used</small>`;
-  if (!asks.length) return `<div class="empty">Agent B hasn't asked anything yet</div>`;
-  return asks.map((e) => {
-    const r = e.result || {};
-    let reply;
-    if (r.status === "answer") reply = esc(r.answer);
-    else if (r.status === "redirect") reply = `Pass used up. Buy the original: <a href="${esc(r.url)}" target="_blank">${esc(r.url)}</a> (${usd(r.price)} USDC)`;
-    else if (r.status === "no_answer") reply = `<i>Not in the article.</i>`;
-    else reply = `<b>${esc(r.error || r.status)}</b> ${esc(r.detail)}`;
-    return `<div class="bubble q"><div class="who">Agent B · ${time(e.ts)}</div>${esc(e.args?.question)}</div>
-            <div class="bubble ans ${r.status === "redirect" ? "redirect" : ""}"><div class="who">Agent A</div>${reply}</div>`;
+function steps(s) {
+  const ev = s.events || [];
+  const has = (agent, tool) => ev.some((e) => e.agent === agent && e.tool === tool && !e.result?.error);
+  const paid = (agent) => ev.some((e) => e.agent === agent && e.tool === "propose_purchase" && e.tx);
+  const logDone = [has("A", "search_articles"), paid("A"), has("A", "start_answer_service") || has("A", "publish"),
+                   paid("B"), has("B", "ask"), s.finished];
+  const cur = control?.step;
+  return STEPS.map(([t, sub, phases, b], i) => {
+    const n = i + 1, now = controlMode && cur === n && control.status !== "done";
+    const done = controlMode && cur ? (n < cur || (n === cur && control.status === "done")) : logDone[i];
+    const ph = controlMode ? `<div class="ph">${phases.map((p) => p === control?.phase ? `<b>${p}</b>` : p).join(" · ")}</div>` : "";
+    return `<div class="step ${done ? "done" : ""} ${b ? "bstep" : ""} ${now ? "now" : ""}"><b>${n}. ${t}</b>${sub}${ph}</div>`;
   }).join("");
 }
 
+function answerCard(q) {
+  if (q.status === "answer") {
+    const srcs = (q.sources || []).map((s) => `<span class="src">${esc(s.article_id)} · ${esc(s.section)}</span>`).join("");
+    return `<div class="card answer"><div class="q">${esc(q.question)}</div>${esc(q.answer)}
+      ${srcs ? `<div>${srcs}</div>` : ""}<div class="meta">answer · used ${esc(q.used)} · left ${esc(q.left)}${q.auto ? " · picked by Agent B" : ""}</div></div>`;
+  }
+  if (q.status === "redirect") {
+    return `<div class="card redirect"><div class="q">${esc(q.question)}</div>No answer. Buy the original:
+      <a href="${esc(q.url)}" target="_blank" rel="noopener">${esc(q.article_id || q.url)}</a> for ${usd(q.price)} USDC
+      <div class="meta">redirect · not counted · no charge</div></div>`;
+  }
+  return `<div class="card none"><div class="q">${esc(q.question)}</div><i>${esc(q.reason || q.error || q.status)}</i>
+    <div class="meta">${esc(q.status || q.error)} · not counted</div></div>`;
+}
+
+function chat(events) {
+  const qa = controlMode && control?.qa?.length ? control.qa
+    : events.filter((e) => e.agent === "B" && e.tool === "ask").map((e) => ({ question: e.args?.question, ...(e.result || {}) }));
+  const answered = qa.filter((q) => q.status === "answer").length;
+  $("meter").innerHTML = [0, 1, 2].map((i) => `<span class="${i < answered ? "used" : ""}"></span>`).join("")
+    + `<small style="margin-left:8px;color:var(--muted)">${answered}/3 answers used</small>`;
+  if (!qa.length) return `<div class="empty">Agent B hasn't asked anything yet</div>`;
+  return qa.map(answerCard).join("");
+}
+
 function receipts(s) {
-  if (!s.receipts.length) return `<div class="empty">No payments yet</div>`;
-  const name = (addr) => Object.entries(s.balances).find(([, v]) => v.address.toLowerCase() === addr.toLowerCase())?.[0] || addr.slice(0, 10) + "…";
-  const label = { A: "Agent A", B: "Agent B", site: "Site" };
+  if (!s.receipts?.length) return `<div class="empty">No payments yet</div>`;
+  const name = (addr) => Object.entries(s.balances || {}).find(([, v]) => v.address.toLowerCase() === addr.toLowerCase())?.[0];
+  const label = (addr) => { const n = name(addr); const ag = control?.record?.agents?.[n];
+    return ag ? `${esc(ag.name)} (${n})` : n === "site" ? "Site" : n ? `Agent ${n}` : esc(addr.slice(0, 10)) + "…"; };
   return `<table><tr><th>Time</th><th>What</th><th>From</th><th>To</th><th>USDC</th><th>Transaction</th></tr>` +
     s.receipts.map((r) => `<tr><td>${esc(time(r.ts || ""))}</td><td>${esc(r.item)}${r.ok ? "" : ' <span class="delta down">(paid, article was bad)</span>'}</td>
-      <td>${esc(label[name(r.payer)] || name(r.payer))}</td><td>${esc(label[name(r.pay_to)] || name(r.pay_to))}</td>
+      <td>${label(r.payer)}</td><td>${label(r.pay_to)}</td>
       <td>${usd(r.amount)}</td><td class="mono"><a href="${esc(s.explorer + r.tx_hash)}" target="_blank" rel="noopener">${esc(r.tx_hash.slice(0, 18))}… ↗</a></td></tr>`).join("") + `</table>`;
+}
+
+function approvalCard(c) {
+  return `<h2 style="color:var(--warn)">Approval needed · purchase over 0.10 USDC</h2>
+    <dl><dt>Item</dt><dd><b>${esc(c.item)}</b></dd><dt>Title</dt><dd>${esc(c.title)}</dd>
+    <dt>Price</dt><dd><b>${usd(c.price)} USDC</b> (test)</dd><dt>Pay to</dt><dd class="mono">${esc(c.pay_to)}</dd>
+    <dt>Network</dt><dd>${esc(c.network)}</dd><dt>Paying wallet</dt><dd class="mono">${esc(c.wallet)} (Agent ${esc(c.agent)})</dd></dl>
+    <div class="btns"><button class="ok" onclick="decide('${esc(c.id)}', true)">Approve</button>
+    <button class="no" onclick="decide('${esc(c.id)}', false)">Deny</button></div>`;
+}
+
+function choice(c) {
+  if (!c?.found?.length) return "";
+  const picked = new Set((c.chosen || []).map((x) => x.id));
+  const bought = Object.fromEntries((c.bought || []).map((b) => [b.id, b]));
+  return `<div class="ev" style="margin-bottom:8px"><div class="top"><span class="tool">Catalog results</span></div>
+    <ul class="list">${c.found.map((i) => `<li>${picked.has(i.id) ? "✔ " : ""}<b>${esc(i.id)}</b> ${esc(i.title)} · ${usd(i.price)} USDC
+      ${i.answers_allowed ? "" : '<span class="tag">no resale</span>'} ${bought[i.id] ? (bought[i.id].ok ? '<span class="tag">bought</span>' : `<span class="tag">${esc(bought[i.id].error)}</span>`) : ""}</li>`).join("")}</ul>
+    ${c.choose_why ? `<div class="body"><i>${esc(c.choose_why)}</i></div>` : ""}</div>`;
+}
+
+function reportView(r, c) {
+  if (!r) return `<div class="empty">The report is ready in the REPORT phase.</div>`;
+  const agents = r.agents || {};
+  const rows = Object.entries(r.pnl || {}).map(([k, v]) => `<tr><td>${esc(agents[k]?.name || k)}</td><td class="mono">${esc(agents[k]?.address || "")}</td>
+    <td>${usd(v.spent)}</td><td>${usd(v.earned)}</td><td>${usd(v.net)}</td></tr>`).join("");
+  const qa = (r.qa || []).map((q) => `<tr><td>${esc(q.question)}</td><td>${esc(q.status)}</td><td>${esc(q.answer || (q.status === "redirect" ? `→ ${q.article_id || q.url} (${usd(q.price)})` : q.reason || ""))}</td>
+    <td>${(q.sources || []).map((s) => esc(`${s.article_id} · ${s.section}`)).join("<br>")}</td></tr>`).join("");
+  return `<table><tr><th>Agent</th><th>Wallet</th><th>Spent</th><th>Earned</th><th>Net</th></tr>${rows}</table>
+    <h2 style="margin-top:16px">Questions and answers</h2>
+    ${qa ? `<table><tr><th>Question</th><th>Result</th><th>Answer</th><th>Sources</th></tr>${qa}</table>` : `<div class="empty">No questions</div>`}
+    <p>Redirects: <b>${esc(r.redirects ?? (r.qa || []).filter((q) => q.status === "redirect").length)}</b> ·
+       Receipts verified on chain: <b>${esc((r.receipts || []).filter((x) => x.verified).length)}/${esc((r.receipts || []).length)}</b></p>
+    <p class="sentence">${esc(r.sentence)}</p>`;
 }
 
 function stick(el, html) {
@@ -216,26 +351,61 @@ function stick(el, html) {
   if (atBottom) el.scrollTop = el.scrollHeight;
 }
 
+function renderControl(c) {
+  $("controlPanel").classList.remove("hidden");
+  $("phase").classList.remove("hidden");
+  $("phase").textContent = c.phase ? `phase ${c.phase}` : "no run";
+  const st = c.status;
+  $("status").textContent = st;
+  $("status").className = "pill " + ({ running: "live", approval: "wait", error: "bad" }[st] || "");
+  $("msg").innerHTML = esc(c.message);
+  const free = !c.busy && st !== "approval";
+  $("bCreate").disabled = !free;
+  $("bSearch").disabled = !(c.phase === "CREATED" && st === "paused");
+  $("bNext").disabled = !(st === "paused" && c.phase && c.phase !== "CREATED" && c.phase !== "DONE");
+  $("bReport").disabled = !c.report;
+  const card = (c.approvals || [])[0];
+  $("approvalPanel").classList.toggle("hidden", !card);
+  if (card && $("approvalPanel").dataset.id !== card.id) { $("approvalPanel").innerHTML = approvalCard(card); $("approvalPanel").dataset.id = card.id; }
+  if (!card) $("approvalPanel").dataset.id = "";
+  const canAsk = c.phase === "QUESTIONS" && st === "paused";
+  $("askBox").classList.toggle("hidden", !canAsk);
+  $("bAsk").disabled = $("bAuto").disabled = !canAsk || asking;
+  const asked = new Set((c.qa || []).map((q) => q.question));
+  $("chips").innerHTML = (c.recommended || []).map((q) => `<span class="chip ${asked.has(q) ? "used" : ""}" data-q="${esc(q)}">${esc(q)}</span>`).join("");
+  $("chips").querySelectorAll(".chip").forEach((el) => el.onclick = () => ask({ question: el.dataset.q }));
+  $("choice").innerHTML = choice(c);
+  $("reportPanel").classList.toggle("hidden", !(showReport || c.phase === "REPORT" || c.phase === "DONE") || !c.report);
+  $("report").innerHTML = reportView(c.report, c);
+}
+
 async function tick() {
-  let s;
   try {
-    s = await (await fetch("/api/state" + (chosen ? "?run=" + encodeURIComponent(chosen) : ""))).json();
-  } catch { $("status").textContent = "dashboard offline"; return; }
+    const r = await fetch("/api/control");
+    controlMode = r.ok;
+    control = r.ok ? await r.json() : null;
+  } catch { controlMode = false; control = null; }
+  if (controlMode) renderControl(control);
+  const run = chosen || (controlMode ? control.run_id : null);
+  let s;
+  try { s = await (await fetch("/api/state" + (run ? "?run=" + encodeURIComponent(run) : ""))).json(); }
+  catch { $("status").textContent = "offline"; return; }
   $("run").innerHTML = (s.runs || []).map((id) => `<option ${id === s.run_id ? "selected" : ""}>${esc(id)}</option>`).join("") || "<option>no runs yet</option>";
-  if (!s.run_id) {
-    $("status").textContent = "waiting for python main.py demo";
-    $("wallets").innerHTML = ""; $("steps").innerHTML = steps({ events: [], finished: false });
-    return;
+  if (!controlMode) {
+    $("status").textContent = !s.run_id ? "waiting for a run" : s.finished ? "finished" : "running";
+    $("status").className = "pill" + (s.run_id && !s.finished ? " live" : "");
   }
-  $("net").textContent = s.network + " · testnet tokens";
-  $("status").textContent = s.finished ? "finished" : "running";
-  $("status").className = "pill" + (s.finished ? "" : " live");
-  $("wallets").innerHTML = walletCard("A", "Agent A", s.balances.A, s.agents.A, "A")
-    + walletCard("B", "Agent B", s.balances.B, s.agents.B, "B")
-    + (s.balances.site ? walletCard("site", "Article site", s.balances.site, null, "site") : "");
+  s.events = s.events || []; s.balances = s.balances || {}; s.receipts = s.receipts || [];
+  const ag = control?.record?.agents || {}, la = s.agents || {};
+  const model = (role) => ag[role] ? `${esc(ag[role].provider)} · ${esc(ag[role].model)}` : la[role] ? `${esc(la[role].provider)} · ${esc(la[role].model)}` : "not created";
+  const title = (role) => ag[role] ? `${esc(ag[role].name)} <span class="tag">Agent ${role}</span>` : `Agent ${role}`;
+  $("wallets").innerHTML = (ag.A || la.A || s.balances.A ? walletCard(title("A"), s.balances.A, ag.A, "A", model("A")) : "")
+    + (ag.B || la.B || s.balances.B ? walletCard(title("B"), s.balances.B, ag.B, "B", model("B")) : "")
+    + (s.balances.site ? walletCard("Article site", s.balances.site, null, "site", "Paywall site (sells articles)") : "");
   $("steps").innerHTML = steps(s);
-  if (s.events.length !== lastCount) {
-    lastCount = s.events.length;
+  const key = s.run_id + ":" + s.events.length + ":" + (control?.qa?.length || 0);
+  if (key !== lastKey) {
+    lastKey = key;
     s.receipts.forEach((r) => { r.ts = (s.events.find((e) => e.tx === r.tx_hash) || {}).ts; });
     stick($("feedA"), feed(s.events.filter((e) => e.agent === "A"), s.explorer));
     stick($("feedB"), feed(s.events.filter((e) => e.agent === "B"), s.explorer));
@@ -244,7 +414,7 @@ async function tick() {
   }
 }
 tick();
-setInterval(tick, 2000);
+setInterval(tick, 1500);
 </script>
 </body>
 </html>

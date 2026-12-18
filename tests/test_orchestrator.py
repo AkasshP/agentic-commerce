@@ -177,3 +177,10 @@ def test_start_search_only_from_created_and_budget_checked(o):
     o.http.post("/api/agents", json={"task": "t", "budget": 0.5})
     step(o, "/api/start-search")
     assert o.http.post("/api/start-search").status_code == 409
+
+
+def test_page_has_the_controls(o):
+    html = o.http.get("/").text
+    for needle in ('id="bCreate"', 'id="bSearch"', 'id="bNext"', 'id="bReport"', 'id="bAsk"', "/approvals/",
+                   'id="budget"', 'id="task"', "Approve", "Deny"):
+        assert needle in html
