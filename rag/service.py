@@ -39,10 +39,10 @@ PASS_ID = "R-1"
 NOT_IN_ARTICLE = "NOT_IN_ARTICLE"
 RECOMMENDED_COUNT = 5
 
-ANSWER_PROMPT = """You answer one question using ONLY the numbered sections below, taken from articles
+ANSWER_PROMPT = """You answer one question using ONLY the sections below, taken from articles
 the seller bought. Reply with JSON only:
 {{"answer": "<30 words or fewer>", "sources": [{{"article_id": "<id>", "section": "<section name>"}}]}}
-Cite only article_id and section names exactly as shown. Do not quote more than 7 words in a row.
+Copy article_id (like P-2) and section exactly from the lines that start "article_id:" and "section:". Do not quote more than 7 words in a row.
 If the sections do not answer the question, reply exactly: NOT_IN_ARTICLE
 SECTIONS:
 {sections}"""
@@ -128,8 +128,8 @@ def create_app(store: Store, price: float, pay_to: str, provider: str, model: st
             return rag_index.lexical_top(idx, question)
 
     def model_answer(question: str, hits: list[dict]) -> dict | str | None:
-        sections = "\n\n".join(f"[{n}] {h['article_id']} · {h['section']}\n{h['text']}"
-                               for n, h in enumerate(hits, 1))
+        sections = "\n\n".join(f"article_id: {h['article_id']}\nsection: {h['section']}\ntext: {h['text']}"
+                                 for h in hits)
         try:
             reply = (complete_fn(provider, model, ANSWER_PROMPT.format(sections=sections), question) or "").strip()
         except Exception:
@@ -142,7 +142,19 @@ def create_app(store: Store, price: float, pay_to: str, provider: str, model: st
             return {}
         return data if isinstance(data, dict) else {}
 
-    def valid(data: dict) -> tuple[str, list] | None:
+    def source_pair(s: dict, hits: list) -> tuple[str, str]:
+        """Models sometimes cite a retrieved section by its position ("1") or as "P-2 · Section".
+        Map those onto the retrieved (article_id, section); anything else must match exactly."""
+        aid, sec = str(s.get("article_id", "")).strip(), str(s.get("section", "")).strip()
+        if aid.isdigit() and 1 <= int(aid) <= len(hits) and aid not in articles:
+            hit = hits[int(aid) - 1]
+            if sec in ("", hit["section"]) or sec.endswith(hit["section"]):
+                return hit["article_id"], hit["section"]
+        if " · " in sec and sec.split(" · ", 1)[0] == aid:
+            sec = sec.split(" · ", 1)[1]
+        return aid, sec
+
+    def valid(data: dict, hits: list | None = None) -> tuple[str, list] | None:
         answer = " ".join(str(data.get("answer") or "").split())
         sources = data.get("sources")
         if not answer or not isinstance(sources, list) or not sources:
@@ -151,7 +163,7 @@ def create_app(store: Store, price: float, pay_to: str, provider: str, model: st
         for s in sources:
             if not isinstance(s, dict):
                 return None
-            pair = (str(s.get("article_id", "")), str(s.get("section", "")))
+            pair = source_pair(s, hits or [])
             if pair[0] not in articles or pair not in known:   # only sections of bought articles
                 return None
             if {"article_id": pair[0], "section": pair[1]} not in clean:
@@ -226,7 +238,7 @@ def create_app(store: Store, price: float, pay_to: str, provider: str, model: st
                     return {"status": "no_answer", "reason": "model error"}
                 if data == NOT_IN_ARTICLE:
                     return {"status": "no_answer", "reason": "not in articles"}
-                ok = valid(data)
+                ok = valid(data, hits)
                 if ok:
                     answer, sources = ok
                     record["used"] += 1

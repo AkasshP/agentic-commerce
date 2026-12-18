@@ -79,8 +79,17 @@ def chat(provider: str, model: str, system: str, messages: list, tools: list) ->
     raise ValueError(f"unknown provider: {provider!r}")
 
 
+# NVIDIA's reasoning models think before every reply (seconds per call). One-shot text replies
+# (briefs, answers, recommended questions) do not need it; agent tool decisions keep it.
+NVIDIA_NO_THINKING = {"chat_template_kwargs": {"enable_thinking": False}}
+
+
 def complete(provider: str, model: str, system: str, user: str) -> str:
-    reply = chat(provider, model, system, [{"role": "user", "content": user}], [])
+    messages = [{"role": "user", "content": user}]
+    if provider == "nvidia" and os.getenv("NVIDIA_COMPLETE_THINKING", "").strip() not in ("1", "true"):
+        return _openai_chat(model, system, messages, [], client=_nvidia(), name="nvidia",
+                            extra_body=NVIDIA_NO_THINKING).text
+    reply = chat(provider, model, system, messages, [])
     return reply.text
 
 
@@ -231,12 +240,14 @@ def _openai_messages(system: str, messages: list) -> list:
 
 
 def _openai_chat(model: str, system: str, messages: list, tools: list,
-                 client=None, name: str = "openai") -> ModelReply:
+                 client=None, name: str = "openai", extra_body: dict | None = None) -> ModelReply:
     import openai
 
     params: dict = {"model": model, "messages": _openai_messages(system, messages)}
     if tools:
         params["tools"] = _openai_tools(tools)
+    if extra_body:
+        params["extra_body"] = extra_body
     try:
         resp = (client or _openai()).chat.completions.create(**params)
     except openai.APIStatusError as e:

@@ -250,3 +250,33 @@ def test_full_text_never_returned(svc):
                 chunk = " ".join(words[i:i + 12])
                 if len(chunk) > 60:
                     assert chunk not in everything
+
+
+def test_source_cited_by_position_or_with_article_prefix_is_mapped(svc):
+    prefixed = answer("Laptop X is the student pick.", ("P-2", "P-2 · Best pick: Laptop X for students"))
+    s = svc(prefixed)
+    assert ask(s, "Which laptop is best for students?")[1]["sources"] == \
+        [{"article_id": "P-2", "section": "Best pick: Laptop X for students"}]
+    s = svc(answer("Laptop X is the student pick.", ("1", "")))
+    code, r = ask(s, "Which laptop is best for students?")
+    assert r["status"] == "answer" and r["sources"][0]["article_id"] in ("P-2", "P-3")   # = the 1st retrieved
+
+
+def test_positional_source_with_a_different_section_is_still_rejected(svc):
+    bad = answer("Laptop X lasts 11 hours.", ("1", "A section that does not exist"))
+    s = svc(bad, bad)
+    assert ask(s, "Battery life of Laptop X?")[1] == {"status": "no_answer", "reason": "answer not allowed"}
+
+
+def test_nvidia_complete_turns_thinking_off(monkeypatch):
+    from agent import providers
+    seen = {}
+
+    def fake(model, system, messages, tools, client=None, name="openai", extra_body=None):
+        seen.update(name=name, extra_body=extra_body, tools=tools)
+        return providers.ModelReply(text="ok", tool_calls=[])
+    monkeypatch.setattr(providers, "_openai_chat", fake)
+    monkeypatch.setattr(providers, "_nvidia", lambda: object())
+    monkeypatch.delenv("NVIDIA_COMPLETE_THINKING", raising=False)
+    assert providers.complete("nvidia", "m", "s", "u") == "ok"
+    assert seen == {"name": "nvidia", "extra_body": providers.NVIDIA_NO_THINKING, "tools": []}

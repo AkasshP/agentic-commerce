@@ -36,6 +36,7 @@ TOOLS_A = ["search_articles", "get_preview", "propose_purchase", "start_answer_s
 TOOLS_B = ["search_articles", "get_preview", "propose_purchase", "ask", "finish"]
 
 HTTP_TIMEOUT = 10.0
+ASK_TIMEOUT = 150.0      # an answer is retrieval + up to two model calls on the seller's side
 SERVICE_START_TIMEOUT = 15.0
 SERVICE_SCRIPT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "agent_a_service.py")
 
@@ -458,7 +459,7 @@ def _ask(run: _Run, args: dict) -> dict:
     token = _arg(args, "pass_token")
     question = _arg(args, "question")
     r = httpx.post(f"{config.SERVICE_URL}/ask", json={"pass_token": token, "question": question},
-                   timeout=60.0)
+                   timeout=ASK_TIMEOUT)
     if r.status_code == 401:
         raise rules.RuleError("BAD_TOKEN", "pass token not accepted")
     r.raise_for_status()
