@@ -35,7 +35,7 @@ class StartError(Exception):
 
 
 def agent_settings() -> dict:
-    """{"A": (provider, model), "B": (provider, model)} from .env; providers must differ."""
+    """{"A": (provider, model), "B": (provider, model)} from .env; the two must not be the same model."""
     load_dotenv()
     settings = {}
     for role in ("A", "B"):
@@ -44,9 +44,11 @@ def agent_settings() -> dict:
         if not provider or not model:
             raise StartError(f"Set AGENT_{role}_PROVIDER and AGENT_{role}_MODEL in .env")
         settings[role] = (provider, model)
-    if settings["A"][0] == settings["B"][0]:
-        raise StartError(f"Agent A and Agent B must use different AI providers "
-                         f"(both are {settings['A'][0]!r}). Change AGENT_A_PROVIDER or AGENT_B_PROVIDER in .env.")
+    # Two different agents: different providers, or the same provider with different models
+    # (for example two NVIDIA-hosted models). The same model on both sides is refused.
+    if settings["A"] == settings["B"]:
+        raise StartError(f"Agent A and Agent B must use different AI providers or different models "
+                         f"(both are {settings['A'][0]!r} / {settings['A'][1]!r}). Change AGENT_B_MODEL in .env.")
     return settings
 
 

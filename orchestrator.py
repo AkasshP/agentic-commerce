@@ -255,7 +255,8 @@ class Orchestrator:
                     return result
                 if result.get("error") == "TOOL_LIMIT":
                     raise PhaseError(f"Agent {role} hit the {config.MAX_TOOL_CALLS}-call limit")
-        raise PhaseError(f"{agent['name']} did not call {done_name}; press Retry to let it try again")
+        raise PhaseError(f"{agent['name']} ({agent['model']}) gave up without calling {done_name} after "
+                         f"{max_turns} replies; press Retry")
 
     def _phase_call(self, role, st, call, real, local, calls, max_calls, done_name):
         args = dict(call.args or {})
@@ -488,9 +489,18 @@ class Orchestrator:
         got = {}
 
         def buy_guard(args):
-            entry = st.seen.get(str(args.get("id", ""))) or {}
-            if entry.get("kind") != "pass":
-                return {"error": "NOT_A_PASS", "detail": "in this phase buy only an answer pass from search"}
+            item_id = str(next((args[k] for k in ("id", "item_id", "purchase", "item") if k in args), ""))
+            passes = {k: v for k, v in st.seen.items() if v.get("kind") == "pass"}
+            if not passes:
+                return {"error": "NO_PASS_SEEN", "detail": "call search_articles first; the answer pass "
+                        "shows up there with kind \"pass\""}
+            if item_id not in passes:
+                example = next(iter(passes.values()))
+                return {"error": "NOT_A_PASS", "detail": "in this phase buy only an answer pass: call "
+                        f"propose_purchase with {{\"id\": \"{example['id']}\", \"price\": {example['price']}}}"}
+            if "price" not in args:
+                return {"error": "BAD_ARGS", "detail": f"missing price: use the listed price {passes[item_id]['price']}"}
+            args = {"id": item_id, "price": args["price"]}
             r = self._call("B", "propose_purchase", args)
             self.status = "running"
             if "error" not in r:

@@ -434,11 +434,22 @@ def test_demo_runs_a_then_b_and_stops_the_service(app, capsys):
     assert len(runs) == 1                                   # A and B share the demo run_id
 
 
-def test_refuses_when_both_agents_use_the_same_provider(app, monkeypatch, capsys):
+def test_refuses_when_both_agents_use_the_same_model(app, monkeypatch, capsys):
+    import os
     monkeypatch.setenv("AGENT_B_PROVIDER", "FAKE")
+    monkeypatch.setenv("AGENT_B_MODEL", os.environ["AGENT_A_MODEL"])
     assert app.main.main(["demo"]) == 2
-    assert "different AI providers" in capsys.readouterr().err
+    assert "different AI providers or different models" in capsys.readouterr().err
     assert app.providers.fake_calls == []
+
+
+def test_same_provider_with_different_models_is_allowed(app, monkeypatch):
+    monkeypatch.setenv("AGENT_A_PROVIDER", "nvidia")
+    monkeypatch.setenv("AGENT_A_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b")
+    monkeypatch.setenv("AGENT_B_PROVIDER", "nvidia")
+    monkeypatch.setenv("AGENT_B_MODEL", "nvidia/nemotron-3-ultra-550b-a55b")
+    s = app.main.agent_settings()
+    assert s["A"][0] == s["B"][0] == "nvidia" and s["A"][1] != s["B"][1]
 
 
 def test_ollama_provider_uses_openai_format_and_strips_think(env, monkeypatch):
@@ -766,3 +777,12 @@ def test_price_change_after_approval_still_fails(ui, monkeypatch):
     r = ui.tools.dispatch("A", st, "propose_purchase", {"id": "P-2", "price": 0.20})
     t.join()
     assert seen and r["error"] == "PRICE_MISMATCH" and st.spent == 0
+
+
+def test_ollama_tool_call_written_as_text_becomes_a_real_call(env):
+    from agent import providers
+    text = 'I will buy R-1.\n{"name": "propose_purchase", "parameters": {"id": "R-1", "price": 0.1}}'
+    rest, calls = providers._text_tool_calls(text, {"propose_purchase"})
+    assert [(c.name, c.args) for c in calls] == [("propose_purchase", {"id": "R-1", "price": 0.1})]
+    assert rest == "I will buy R-1."
+    assert providers._text_tool_calls('{"name": "pay_now", "parameters": {}}', {"propose_purchase"})[1] == []

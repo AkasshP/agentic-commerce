@@ -215,9 +215,16 @@ def _for_log(run: _Run | None, result: dict, tx: str | None) -> dict:
     return logged
 
 
+# Names small models use instead of ours ("purchase": "R-1"); only for ids and queries, never prices.
+_ALIASES = {"id": ("item_id", "article_id", "purchase", "item"), "query": ("q", "search", "keywords")}
+
+
 def _arg(args: dict, key: str, kind=str):
     if key not in args:
-        raise _ToolError("BAD_ARGS", f"missing argument: {key}")
+        alias = next((a for a in _ALIASES.get(key, ()) if a in args), None)
+        if alias is None:
+            raise _ToolError("BAD_ARGS", f"missing argument: {key}")
+        args[key] = args[alias]
     try:
         return kind(args[key])
     except (TypeError, ValueError):

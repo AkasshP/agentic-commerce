@@ -12,12 +12,14 @@ Each person writes only their own section.
   for example `anthropic` for A and `openai` for B.
 - `ANTHROPIC_API_KEY` and `OPENAI_API_KEY`.
 
-**Free open-model option.** No paid keys needed: put A on NVIDIA's hosted endpoints and B on a local
-Ollama model (two different providers, as section 2 requires):
-- A: `AGENT_A_PROVIDER=nvidia`, `AGENT_A_MODEL=nvidia/nemotron-3.5-lightning-30b-a3b`, and `NVIDIA_API_KEY`
-  (free key from build.nvidia.com).
-- B: install [Ollama](https://ollama.com), `ollama pull llama3.1:8b`, then `AGENT_B_PROVIDER=ollama`,
-  `AGENT_B_MODEL=llama3.1:8b`.
+**Free open-model option.** No paid keys needed: put both agents on NVIDIA's hosted endpoints with
+two DIFFERENT models (the same model on both sides is refused):
+- `NVIDIA_API_KEY` (free key from build.nvidia.com).
+- A: `AGENT_A_PROVIDER=nvidia`, `AGENT_A_MODEL=nvidia/nemotron-3.5-lightning-30b-a3b`.
+- B: `AGENT_B_PROVIDER=nvidia`, `AGENT_B_MODEL=nvidia/nemotron-3-ultra-550b-a55b`.
+
+A local Ollama model also works for B (`AGENT_B_PROVIDER=ollama`), but small 8B models often write tool
+calls as text and get confused in the multi-step phases, so NVIDIA is the recommended setup.
 
 Optional `NVIDIA_BASE_URL` / `OLLAMA_BASE_URL` override the default endpoints. Wallets and test USDC are
 still needed: payments are real.

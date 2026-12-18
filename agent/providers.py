@@ -264,7 +264,10 @@ def _openai_chat(model: str, system: str, messages: list, tools: list,
             args = {"_invalid_json": tc.function.arguments}
         calls.append(ToolCall(id=tc.id or f"{name}-call-{i}", name=tc.function.name,
                               args=args if isinstance(args, dict) else {}))
-    return ModelReply(text=_strip_think(msg.content or ""), tool_calls=calls)
+    text = _strip_think(msg.content or "")
+    if not calls and tools and name == "ollama":
+        text, calls = _text_tool_calls(text, {t["name"] for t in tools})
+    return ModelReply(text=text, tool_calls=calls)
 
 
 # ---------------------------------------------------------------- ollama (local open-source models)
@@ -297,6 +300,40 @@ def _nvidia():
         base_url = os.getenv("NVIDIA_BASE_URL", "").strip() or "https://integrate.api.nvidia.com/v1"
         _nvidia_client = openai.OpenAI(base_url=base_url, api_key=key)
     return _nvidia_client
+
+
+def _json_objects(text: str):
+    """Yield (start, end, obj) for each top-level JSON object in text."""
+    dec, i = json.JSONDecoder(), 0
+    while (i := text.find("{", i)) != -1:
+        try:
+            obj, end = dec.raw_decode(text, i)
+        except ValueError:
+            i += 1
+            continue
+        yield i, end, obj
+        i = end
+
+
+def _text_tool_calls(text: str, names: set) -> tuple[str, list]:
+    """Small local models (llama3.1:8b) often WRITE a tool call as JSON text instead of making one:
+    {"name": "propose_purchase", "parameters": {...}}. Turn those into real tool calls for offered
+    tools only; Python still checks every call exactly as before."""
+    calls, keep, last = [], [], 0
+    for start, end, obj in _json_objects(text):
+        if isinstance(obj, dict) and obj.get("name") in names:
+            args = obj.get("parameters", obj.get("arguments", {}))
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except ValueError:
+                    args = {}
+            calls.append(ToolCall(id=f"ollama-text-{len(calls)}", name=obj["name"],
+                                  args=args if isinstance(args, dict) else {}))
+            keep.append(text[last:start])
+            last = end
+    keep.append(text[last:])
+    return ("".join(keep).strip() if calls else text), calls
 
 
 def _strip_think(text: str) -> str:
