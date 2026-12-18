@@ -243,8 +243,6 @@
   <span class="pill" id="status"><span class="dot"></span><span>waiting</span></span>
   <span class="pill hidden" id="phase"></span>
   <span class="spacer"></span>
-  <span style="font-size:12px;color:var(--muted)">Run</span>
-  <select id="run" title="Show an earlier run"></select>
 </header>
 
 <main>
@@ -314,7 +312,6 @@ const time = (ts) => (ts || "").slice(11, 19);
 const short = (a) => a ? `${a.slice(0, 6)}…${a.slice(-4)}` : "";
 let chosen = null, lastKey = "", control = null, controlMode = false, showReport = false, asking = false, toastTimer;
 
-$("run").addEventListener("change", (e) => { chosen = e.target.value || null; lastKey = ""; tick(); });
 
 function toast(text) {
   $("toast").textContent = text; $("toast").classList.remove("hidden");
@@ -593,17 +590,13 @@ async function tick() {
   } catch { controlMode = false; control = null; }
   if (controlMode) renderControl(control);
 
-  // In control mode show the current run only (or a run picked from the menu); never an old run by accident.
+  // In control mode show the current run only; never an old run by accident.
   const run = chosen || (controlMode ? control.run_id : null);
   let s = null;
   if (run || !controlMode) {
     try { s = await (await fetch("/api/state" + (run ? "?run=" + encodeURIComponent(run) : ""))).json(); }
     catch { $("status").innerHTML = `<span class="dot"></span><span>offline</span>`; return; }
   }
-  const runs = s?.runs || (await fetch("/api/runs").then((r) => r.json()).catch(() => []));
-  const current = s?.run_id || "";
-  $("run").innerHTML = (controlMode && !run ? `<option value="" selected>current run</option>` : "")
-    + runs.map((id) => `<option value="${esc(id)}" ${id === current ? "selected" : ""}>${esc(id)}</option>`).join("");
   if (!controlMode) {
     $("status").className = "pill " + (s?.run_id && !s.finished ? "live" : "");
     $("status").innerHTML = `<span class="dot"></span><span>${!s?.run_id ? "waiting for a run" : s.finished ? "finished" : "running"}</span>`;
