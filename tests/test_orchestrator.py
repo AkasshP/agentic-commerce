@@ -39,6 +39,9 @@ def o(env, monkeypatch):
     agent.__dict__.pop("registry", None)
     agent.__dict__.pop("wallets", None)
     monkeypatch.setenv("APPROVAL_MODE", "ui")
+    monkeypatch.setenv("RAG_MODE", "single")              # RAG path has its own tests below
+    monkeypatch.delenv("NVIDIA_API_KEY", raising=False)   # never a real embedding call in tests
+    monkeypatch.delenv("REDIS_URL", raising=False)
     monkeypatch.setenv("AGENT_A_PRIVATE_KEY", SECRET_A)
     monkeypatch.setenv("AGENT_B_PRIVATE_KEY", SECRET_B)
     monkeypatch.setattr(env.tools.rules, "ask_human", _real_ask_human)
@@ -184,3 +187,63 @@ def test_page_has_the_controls(o):
     for needle in ('id="bCreate"', 'id="bSearch"', 'id="bNext"', 'id="bReport"', 'id="bAsk"', "/approvals/",
                    'id="budget"', 'id="task"', "Approve", "Deny"):
         assert needle in html
+
+
+# ---------------------------------------------------------------- RAG publish path (part 5)
+
+def fake_embed(texts, input_type):
+    keys = ["battery", "weigh", "laptop", "price"]
+    return [[float(k in t.lower()) + 0.01 for k in keys] for t in texts]
+
+
+def test_rag_index_and_publish(o, monkeypatch):
+    monkeypatch.setenv("RAG_MODE", "local")
+    o.orc.embed = fake_embed
+    spawned = []
+
+    def fake_spawn(run, cmd, run_dir, cwd=None):
+        spawned.append(cmd)
+        return {"status": "started", "offer": {**o.world.offer, "article_ids": ["P-2"]}}
+
+    monkeypatch.setattr(o.tools, "_spawn_service", fake_spawn)
+    o.http.post("/api/agents", json={"task": "t", "budget": 0.5})
+    step(o, "/api/start-search"), step(o)
+    o.http.post("/api/next")
+    approve_pending(o)
+    o.orc.wait()
+    s = step(o)
+    assert s["phase"] == "INDEX" and s["indexed"]["mode"] == "rag" and s["indexed"]["articles"] == ["P-2"]
+    store = json.load(open(o.tmp / "runs" / o.orc.run_id / "rag_store.json"))
+    assert store["index"]["sections"] and "recommended" not in store
+    s = step(o)
+    assert s["phase"] == "PUBLISH" and s["offer"]["article_ids"] == ["P-2"]
+    cmd = spawned[0]
+    assert cmd[1:3] == ["-m", "rag.service"] and cmd[cmd.index("--pay-to") + 1] == A_ADDRESS
+    log = [json.loads(line) for line in open(o.tmp / "runs" / "log.jsonl")]
+    pub = [l for l in log if l["tool"] == "start_answer_service"][-1]
+    assert pub["args"]["mode"] == "rag" and pub["result"]["status"] == "started"
+
+
+def test_rag_publish_refuses_articles_not_bought(o, monkeypatch):
+    o.http.post("/api/agents", json={"task": "t", "budget": 0.5})
+    step(o, "/api/start-search")
+    st = o.orc._state("A")
+    r = o.tools.start_rag_service(st, ["P-2"], 0.10, str(o.tmp / "store.json"))
+    assert r["error"] == "ANSWER_NOT_ALLOWED"            # searched and previewed, never paid
+
+
+def test_embedding_failure_falls_back_to_single_service(o, monkeypatch):
+    monkeypatch.setenv("RAG_MODE", "local")
+
+    def broken(texts, input_type):
+        raise RuntimeError("embedding service down")
+    o.orc.embed = broken
+    o.http.post("/api/agents", json={"task": "t", "budget": 0.5})
+    step(o, "/api/start-search"), step(o)
+    o.http.post("/api/next")
+    approve_pending(o)
+    o.orc.wait()
+    s = step(o)
+    assert s["indexed"]["mode"] == "single" and "indexing failed" in s["rag_note"]
+    s = step(o)
+    assert s["phase"] == "PUBLISH" and s["offer"]["id"] == "R-1"

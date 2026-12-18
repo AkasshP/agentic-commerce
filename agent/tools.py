@@ -375,8 +375,13 @@ def _start_answer_service(run: _Run, args: dict) -> dict:
     cmd = [sys.executable, SERVICE_SCRIPT, "--article", article_path, "--price", str(price),
            "--pay-to", run.wallet.address, "--provider", run.provider, "--model", run.model,
            "--port", port]
+    return _spawn_service(run, cmd, run_dir)
+
+
+def _spawn_service(run: _Run, cmd: list, run_dir: str, cwd: str | None = None) -> dict:
+    global service_process
     log = open(os.path.join(run_dir, "service.log"), "ab")
-    service_process = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT)
+    service_process = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, cwd=cwd)
     log.close()
 
     deadline = time.monotonic() + SERVICE_START_TIMEOUT
@@ -392,6 +397,48 @@ def _start_answer_service(run: _Run, args: dict) -> dict:
         time.sleep(0.3)
     stop_answer_service()
     raise _ToolError("SERVICE_ERROR", "answer service did not start in time")
+
+
+ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def start_rag_service(state, ids: list, price: float, store_path: str) -> dict:
+    """Publish one answer pass over several bought articles (rag/service.py). Called by the
+    orchestrator, not a model tool: same checks as start_answer_service for EVERY article
+    (verified receipt, answers allowed, pass price range), counted and logged like a tool call."""
+    run = _runs.get(id(state))
+    args = {"ids": list(ids), "price": price, "mode": "rag"}
+    try:
+        if run is None:
+            raise _ToolError("NO_RUN", "start_run() was not called for this state")
+        rules.count_tool_call(state)
+        if run.role != "A":
+            raise _ToolError("UNKNOWN_TOOL", "only Agent A sells answers")
+        if not ids:
+            raise rules.RuleError("ANSWER_NOT_ALLOWED", "no articles to sell answers about")
+        for item_id in ids:
+            preview = run.previews.get(item_id) or _preview(run, item_id)
+            run.previews[item_id] = preview
+            rules.check_service_start(state, item_id, price, preview)
+            if item_id not in run.articles:
+                raise rules.RuleError("ANSWER_NOT_ALLOWED", f"{item_id} was not bought and checked in this run")
+        if service_process is not None and service_process.poll() is None:
+            raise _ToolError("SERVICE_ERROR", "answer service is already running")
+        run_dir = os.path.join(config.RUNS_DIR, run.run_id)
+        os.makedirs(run_dir, exist_ok=True)
+        port = config.SERVICE_URL.rsplit(":", 1)[-1].strip("/")
+        cmd = [sys.executable, "-m", "rag.service", "--store-path", os.path.abspath(store_path),
+               "--price", str(price), "--pay-to", run.wallet.address, "--provider", run.provider,
+               "--model", run.model, "--port", port]
+        result = _spawn_service(run, cmd, os.path.abspath(run_dir), cwd=ROOT_DIR)
+    except rules.RuleError as e:
+        result = {"error": e.code, "detail": getattr(e, "detail", "") or str(e)}
+    except _ToolError as e:
+        result = {"error": e.code, "detail": e.detail}
+    except httpx.HTTPError as e:
+        result = {"error": "HTTP_ERROR", "detail": f"{type(e).__name__}: {e}"}
+    log_event(run.run_id if run else "", run.role if run else "A", "start_answer_service", args, result)
+    return result
 
 
 def stop_answer_service() -> None:

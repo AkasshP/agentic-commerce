@@ -56,11 +56,12 @@ def _now_id(kind: str) -> str:
 
 class Orchestrator:
     def __init__(self, book: approvals.Book | None = None, settings: dict | None = None,
-                 complete_fn=None):
+                 complete_fn=None, embed_fn=None):
         self.book = book or approvals.BOOK
         self.book.on_change = self._on_card
         self._settings = settings
         self.complete = complete_fn or providers.complete
+        self.embed = embed_fn
         self._lock = threading.RLock()
         self._worker: threading.Thread | None = None
         self._reset()
@@ -83,8 +84,10 @@ class Orchestrator:
         self.qa: list = []
         self.report: dict | None = None
         self.history: list = []
-        self.indexed: list = []
+        self.indexed: dict = {}
         self.b_receipt: dict | None = None
+        self.rag_note = ""             # why the single-article fallback is used, if it is
+        self._recommended: list = []
 
     def settings(self) -> dict:
         if self._settings is None:
@@ -261,24 +264,62 @@ class Orchestrator:
             raise PhaseError("nothing was bought: " + ", ".join(f"{b['id']} {b['error']}" for b in self.bought))
         self._say(f"Bought {', '.join(b['id'] for b in ok)}, verified on chain. Next: index the articles.")
 
+    def rag_mode(self) -> str:
+        value = (os.getenv("RAG_MODE") or "local").strip().lower()
+        return value if value in ("local", "single", "serverless") else "local"
+
+    def _store_path(self) -> str:
+        return os.path.join(config.RUNS_DIR, self.run_id, "rag_store.json")
+
+    def _resellable_ids(self) -> list:
+        previews = tools.previews_seen(self._state("A"))
+        return [b["id"] for b in self.bought if b["ok"] and previews.get(b["id"], {}).get("answers_allowed")]
+
     def _phase_index(self) -> None:
-        articles = tools.bought_articles(self._state("A"))
+        from rag import index as rag_index
+        from rag import store as rag_store
+        st = self._state("A")
+        bought, previews = tools.bought_articles(st), tools.previews_seen(st)
+        ids = self._resellable_ids()
+        if not ids:
+            raise PhaseError("no bought article allows answers")
         run_dir = os.path.join(config.RUNS_DIR, self.run_id, "articles")
         os.makedirs(run_dir, exist_ok=True)
-        for item_id, article in articles.items():
-            preview = tools.previews_seen(self._state("A")).get(item_id, {})
+        articles = []
+        for item_id in ids:   # local copies for the single-article fallback; never sent to the UI
+            article = {**bought[item_id], "price": previews.get(item_id, {}).get("price")}
             with open(os.path.join(run_dir, f"{item_id}.json"), "w", encoding="utf-8") as f:
-                json.dump({**article, "price": preview.get("price")}, f)
-        self.indexed = sorted(articles)
-        self._say(f"Saved {len(articles)} article(s) for Agent A's answer service. Next: publish the pass.")
+                json.dump(article, f)
+            articles.append(article)
+        if self.rag_mode() == "single":
+            self.rag_note = "RAG_MODE=single: one-article answer service"
+            self.indexed = {"articles": ids[:1], "sections": 0, "mode": "single"}
+            self._say(f"Single-article mode: {ids[0]} will be sold. Next: publish the pass.")
+            return
+        try:
+            idx = rag_index.build(articles, embed_fn=self.embed or rag_index.nvidia_embed, site_url=config.SITE_URL)
+        except Exception as e:
+            self.rag_note = f"indexing failed ({type(e).__name__}: {e}); using the single-article service"
+            self.indexed = {"articles": ids[:1], "sections": 0, "mode": "single"}
+            self._say(f"Embedding failed, so falling back to the single-article service. {self.rag_note}")
+            return
+        store = rag_store.from_env(self._store_path())
+        store.set("index", idx)
+        store.delete("recommended")
+        self.indexed = {"articles": ids, "sections": len(idx["sections"]), "mode": "rag",
+                        "embed_model": idx["embed_model"]}
+        self._say(f"Indexed {len(ids)} article(s) into {len(idx['sections'])} sections. Next: publish the pass.")
 
     def _phase_publish(self) -> None:
-        ok = [b["id"] for b in self.bought if b["ok"]]
-        r = self._call("A", "start_answer_service", {"id": ok[0], "price": PASS_PRICE})
+        if self.indexed.get("mode") == "rag":
+            r = tools.start_rag_service(self._state("A"), self.indexed["articles"], PASS_PRICE, self._store_path())
+        else:
+            r = self._call("A", "start_answer_service", {"id": self.indexed["articles"][0], "price": PASS_PRICE})
         if "error" in r:
             raise PhaseError(f"{r['error']}: {r.get('detail', '')}")
         self.offer = r["offer"]
-        self._say(f"Agent A sells pass {self.offer['id']} for {self.offer['price']:.2f} USDC. Next: Agent B buys it.")
+        self._say(f"Agent A sells pass {self.offer['id']} over {len(self.offer.get('article_ids') or [1])} "
+                  f"article(s) for {self.offer['price']:.2f} USDC. Next: Agent B buys it.")
 
     def _phase_b_pass(self) -> None:
         b = self.record["agents"]["B"]
@@ -313,7 +354,17 @@ class Orchestrator:
             return entry
 
     def recommended(self) -> list:
-        return []
+        """5 questions from Agent A's service (generated once per index), cached here."""
+        if self._recommended or not self.offer or self.indexed.get("mode") != "rag":
+            return self._recommended
+        try:
+            import httpx
+            r = httpx.get(f"{config.SERVICE_URL}/recommended", timeout=60.0)
+            if r.status_code == 200 and isinstance(r.json(), list):
+                self._recommended = [str(q) for q in r.json()][:5]
+        except Exception:
+            pass
+        return self._recommended
 
     def _auto_question(self) -> str:
         b = self.record["agents"]["B"]
@@ -370,6 +421,7 @@ class Orchestrator:
             "approvals": [c for c in self.book.pending() if c.get("run_id") == self.run_id],
             "found": self.found, "chosen": self.chosen, "choose_why": self.choose_why,
             "bought": self.bought, "offer": self.offer, "has_pass": self._pass_token is not None,
+            "indexed": self.indexed, "rag_mode": self.rag_mode(), "rag_note": self.rag_note,
             "qa": self.qa, "recommended": self.recommended() if self.phase == "QUESTIONS" else [],
             "report": self.report, "history": self.history[-30:],
         }
