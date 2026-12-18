@@ -443,3 +443,26 @@ def test_agents_write_their_own_finish(o):
     fin = [l for l in log if l["tool"] == "finish" and l["run_id"] == o.orc.run_id]
     assert {l["agent"] for l in fin} == {"A", "B"} and all(l["result"].get("status") == "finished" for l in fin)
 
+
+
+def test_service_refuses_to_start_while_an_old_one_holds_the_port(o, monkeypatch):
+    monkeypatch.setattr(o.tools, "_fetch_offer", lambda: {"id": "R-1", "price": 0.10})
+    started = []
+    monkeypatch.setattr(o.tools.subprocess, "Popen", lambda *a, **k: started.append(a))
+    run = o.tools._Run(role="A", state=None, run_id="r", provider="fake", model="m", network=None)
+    with pytest.raises(o.tools._ToolError) as e:
+        o.tools._spawn_service(run, ["python"], str(o.tmp))
+    assert e.value.code == "SERVICE_PORT_BUSY" and started == []
+
+
+def test_phase_done_step_is_allowed_after_the_call_cap(o):
+    o.orc.chat.scripts["b_pass"] = ([_call("search_articles", query="laptop", max_price=0.3)]
+                                    + [_call("get_preview", id="P-2")] * (o.mod.B_PASS_CALLS - 1)
+                                    + [_call("propose_purchase", id="R-1", price=0.10)])
+    _to_choose(o)
+    o.http.post("/api/next")
+    approve_pending(o)
+    o.orc.wait()
+    for _ in range(3):
+        s = step(o)
+    assert s["phase"] == "B_PASS" and s["status"] == "paused" and s["has_pass"]

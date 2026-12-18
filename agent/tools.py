@@ -388,6 +388,11 @@ def _start_answer_service(run: _Run, args: dict) -> dict:
 
 def _spawn_service(run: _Run, cmd: list, run_dir: str, cwd: str | None = None) -> dict:
     global service_process
+    stop_answer_service()
+    old = _fetch_offer()
+    if old is not None:   # something else (an earlier run's service) still holds the port
+        raise _ToolError("SERVICE_PORT_BUSY", f"another answer service is already running at {config.SERVICE_URL} "
+                         f"(offer {old.get('id')} at {old.get('price')} USDC); stop it and try again")
     log = open(os.path.join(run_dir, "service.log"), "ab")
     service_process = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, cwd=cwd)
     log.close()

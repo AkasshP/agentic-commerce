@@ -37,7 +37,7 @@ STEP_OF = {"CREATED": 1, "SEARCH": 1, "CHOOSE": 1, "APPROVAL": 2, "PAY": 2, "IND
 PASS_PRICE = 0.10
 
 # Agent-driven phases: tool calls each phase may make (all still count toward the 15 per run).
-SEARCH_CALLS, CHOOSE_CALLS, PUBLISH_CALLS, B_PASS_CALLS, FINISH_CALLS = 6, 2, 2, 5, 2
+SEARCH_CALLS, CHOOSE_CALLS, PUBLISH_CALLS, B_PASS_CALLS, FINISH_CALLS = 6, 2, 2, 6, 2
 MAX_TURNS = 8        # model replies per phase
 MAX_NUDGES = 2       # text-only replies before the phase gives up
 SAY_LOG_CHARS = 300
@@ -266,7 +266,7 @@ class Orchestrator:
             if call.name not in tools.TOOLS_A + tools.TOOLS_B:   # agent tools log themselves
                 log_event(self.run_id, role, "decide", {"tool": call.name, **args}, result)
         elif call.name in real:
-            if calls >= max_calls:
+            if calls >= max_calls and call.name != done_name:   # the phase's own last step is always allowed
                 result = {"error": "PHASE_LIMIT", "detail": f"no more tool calls this phase; call {done_name}"}
             else:
                 guard = real[call.name]
@@ -738,6 +738,8 @@ def api_runs():
 
 if __name__ == "__main__":
     import uvicorn
+    import atexit
     os.environ["APPROVAL_MODE"] = "ui"           # the control UI always approves through cards
+    atexit.register(tools.stop_answer_service)   # never leave Agent A's service running behind us
     print("Control UI: http://localhost:8090")
     uvicorn.run(app, host="127.0.0.1", port=8090, log_level="warning")
