@@ -335,6 +335,7 @@ class Orchestrator:
             raise PhaseError(f"Agent B could not buy the pass: {r['error']}")
         self._pass_token = r["pass_token"]
         self.b_receipt = {"id": offer["id"], "price": r["price"], "tx": r["tx"]}
+        self._load_recommended()
         self._say(f"Agent B bought pass {offer['id']} for {r['price']:.2f} USDC. Next: ask questions.")
 
     def _phase_questions(self) -> None:
@@ -349,22 +350,32 @@ class Orchestrator:
                 question = self._auto_question()
             question = " ".join(question.split())[:300]
             r = self._call("B", "ask", {"pass_token": self._pass_token, "question": question})
-            entry = {"question": question, "auto": auto, **{k: v for k, v in r.items() if k != "pass_token"}}
+            r = {k: v for k, v in r.items() if k not in ("pass_token", "question")}
+            if r.get("status") == "redirect" and not r.get("article_id"):
+                r["article_id"] = str(r.get("url", "")).rstrip("/").rsplit("/", 1)[-1]
+            entry = {"question": question, "auto": auto, **r}
             self.qa.append(entry)
             return entry
 
     def recommended(self) -> list:
-        """5 questions from Agent A's service (generated once per index), cached here."""
-        if self._recommended or not self.offer or self.indexed.get("mode") != "rag":
-            return self._recommended
-        try:
-            import httpx
-            r = httpx.get(f"{config.SERVICE_URL}/recommended", timeout=60.0)
-            if r.status_code == 200 and isinstance(r.json(), list):
-                self._recommended = [str(q) for q in r.json()][:5]
-        except Exception:
-            pass
+        """The 5 recommended questions, loaded once after Agent B buys the pass (never fetched
+        while the UI polls)."""
         return self._recommended
+
+    def _load_recommended(self) -> None:
+        questions = []
+        if self.indexed.get("mode") == "rag":
+            try:
+                import httpx
+                r = httpx.get(f"{config.SERVICE_URL}/recommended", timeout=90.0)
+                if r.status_code == 200 and isinstance(r.json(), list):
+                    questions = [" ".join(str(q).split()) for q in r.json()]
+            except Exception:
+                questions = []
+        if not questions:   # single-article service: the site's own sample questions
+            for item_id in self.indexed.get("articles", []):
+                questions += tools.previews_seen(self._state("A")).get(item_id, {}).get("sample_questions") or []
+        self._recommended = [q for q in dict.fromkeys(questions) if q][:5]
 
     def _auto_question(self) -> str:
         b = self.record["agents"]["B"]
@@ -422,7 +433,7 @@ class Orchestrator:
             "found": self.found, "chosen": self.chosen, "choose_why": self.choose_why,
             "bought": self.bought, "offer": self.offer, "has_pass": self._pass_token is not None,
             "indexed": self.indexed, "rag_mode": self.rag_mode(), "rag_note": self.rag_note,
-            "qa": self.qa, "recommended": self.recommended() if self.phase == "QUESTIONS" else [],
+            "qa": self.qa, "recommended": self._recommended if self.phase in ("QUESTIONS", "REPORT", "DONE") else [],
             "report": self.report, "history": self.history[-30:],
         }
 

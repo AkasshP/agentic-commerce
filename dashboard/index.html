@@ -327,7 +327,10 @@ function choice(c) {
   return `<div class="ev" style="margin-bottom:8px"><div class="top"><span class="tool">Catalog results</span></div>
     <ul class="list">${c.found.map((i) => `<li>${picked.has(i.id) ? "✔ " : ""}<b>${esc(i.id)}</b> ${esc(i.title)} · ${usd(i.price)} USDC
       ${i.answers_allowed ? "" : '<span class="tag">no resale</span>'} ${bought[i.id] ? (bought[i.id].ok ? '<span class="tag">bought</span>' : `<span class="tag">${esc(bought[i.id].error)}</span>`) : ""}</li>`).join("")}</ul>
-    ${c.choose_why ? `<div class="body"><i>${esc(c.choose_why)}</i></div>` : ""}</div>`;
+    ${c.choose_why ? `<div class="body"><i>${esc(c.choose_why)}</i></div>` : ""}
+    ${c.indexed?.mode === "rag" ? `<div class="body">Indexed <b>${esc(c.indexed.articles.join(", "))}</b> into ${esc(c.indexed.sections)} sections · ${esc(c.indexed.embed_model)}</div>` : ""}
+    ${c.rag_note ? `<div class="body">${esc(c.rag_note)}</div>` : ""}
+    ${c.offer ? `<div class="body">Pass <b>${esc(c.offer.id)}</b> · ${usd(c.offer.price)} USDC · ${esc(c.offer.questions_per_pass)} questions · pay to ${esc(c.offer.pay_to)}</div>` : ""}</div>`;
 }
 
 function reportView(r, c) {

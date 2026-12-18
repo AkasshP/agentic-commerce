@@ -247,3 +247,40 @@ def test_embedding_failure_falls_back_to_single_service(o, monkeypatch):
     assert s["indexed"]["mode"] == "single" and "indexing failed" in s["rag_note"]
     s = step(o)
     assert s["phase"] == "PUBLISH" and s["offer"]["id"] == "R-1"
+
+
+# ---------------------------------------------------------------- recommended questions + formal answers (part 6)
+
+def _to_questions(o):
+    o.world.previews["P-2"]["sample_questions"] = ["Best laptop for students?", "Battery life of Laptop X?",
+                                                    "Weight of Laptop X?"]
+    o.http.post("/api/agents", json={"task": "t", "budget": 0.5})
+    step(o, "/api/start-search"), step(o)
+    o.http.post("/api/next")
+    approve_pending(o)
+    o.orc.wait()
+    for _ in range(4):
+        s = step(o)
+    assert s["phase"] == "QUESTIONS"
+    return s
+
+
+def test_recommended_questions_shown_after_the_pass(o):
+    s = _to_questions(o)
+    assert s["recommended"] == ["Best laptop for students?", "Battery life of Laptop X?", "Weight of Laptop X?"]
+
+
+def test_agent_b_can_choose_a_recommended_question(o):
+    s = _to_questions(o)
+    entry = o.http.post("/api/ask", json={"auto": True}).json()
+    assert entry["auto"] and entry["question"] in s["recommended"] and entry["status"] == "answer"
+    assert entry["used"] == 1 and entry["left"] == 2
+
+
+def test_redirect_card_names_the_article_and_price(o):
+    _to_questions(o)
+    for q in ["a?", "b?", "c?"]:
+        o.http.post("/api/ask", json={"question": q})
+    card = o.http.post("/api/ask", json={"question": "d?"}).json()
+    assert card["status"] == "redirect" and card["article_id"] == "P-2" and card["price"] == 0.20
+    assert len(o.world.questions) == 3 and len(o.world.payments) == 2       # no model call, no charge
