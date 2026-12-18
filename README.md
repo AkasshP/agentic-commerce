@@ -7,24 +7,140 @@ Each person writes only their own section.
 
 ## Akassh — Agent brain and reporting
 
-**Setup.** `pip install -r requirements.txt`, copy `.env.example` to `.env`, and set:
-- `AGENT_A_PROVIDER` / `AGENT_A_MODEL` and `AGENT_B_PROVIDER` / `AGENT_B_MODEL`. The two providers must differ,
-  for example `anthropic` for A and `openai` for B.
-- `ANTHROPIC_API_KEY` and `OPENAI_API_KEY`.
+### How to run the project (start to finish)
 
-**Free open-model option.** No paid keys needed: put both agents on NVIDIA's hosted endpoints with
-two DIFFERENT models (the same model on both sides is refused):
-- `NVIDIA_API_KEY` (free key from build.nvidia.com).
-- A: `AGENT_A_PROVIDER=nvidia`, `AGENT_A_MODEL=nvidia/nemotron-3.5-lightning-30b-a3b`.
-- B: `AGENT_B_PROVIDER=nvidia`, `AGENT_B_MODEL=nvidia/nemotron-3-ultra-550b-a55b`.
+This guide covers everything: what to install, which keys to get, and which ports to start, in order.
+No paid API keys are needed. Both agents run on NVIDIA's free hosted models.
 
-A local Ollama model also works for B (`AGENT_B_PROVIDER=ollama`), but small 8B models often write tool
-calls as text and get confused in the multi-step phases, so NVIDIA is the recommended setup.
+#### 1. What you need
 
-Optional `NVIDIA_BASE_URL` / `OLLAMA_BASE_URL` override the default endpoints. Wallets and test USDC are
-still needed: payments are real.
+| What | Why | Where |
+|---|---|---|
+| Python 3.11 or newer (tested on 3.14) | runs everything | python.org, or `brew install python` |
+| git | clone the repo | `brew install git` |
+| An NVIDIA API key (free, starts with `nvapi-`) | the agents' models and the embeddings | build.nvidia.com → sign in → **Get API Key** (it is shown only once, so copy it straight away) |
+| 3 Base Sepolia test wallets | Agent A, Agent B, and the site that receives article money | made with one command in step 3 |
+| Test USDC (free) | real x402 payments on the testnet | faucet.circle.com → USDC → Base Sepolia |
 
-**Run** (start the paywall site first: `uvicorn site.app:app --port 8000`):
+You do **not** need ETH for gas: x402 payments are signed authorizations, and the x402.org facilitator
+pays the gas.
+
+#### 2. Install
+
+```bash
+git clone https://github.com/AkasshP/agentic-commerce.git
+cd agentic-commerce
+python3 -m venv .venv
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+cp .env.example .env
+```
+
+Keep the virtual environment active (`source .venv/bin/activate`) in every terminal you open below.
+
+#### 3. Make test wallets
+
+This prints three new test wallets as `name address private_key`. Put the private keys only in `.env`,
+never in chat or in git:
+
+```bash
+python -c "from eth_account import Account
+for name in ('AGENT_A_PRIVATE_KEY', 'AGENT_B_PRIVATE_KEY', 'SITE'):
+    a = Account.create(); print(name, a.address, '0x' + a.key.hex().removeprefix('0x'))"
+```
+
+Fund the wallets at faucet.circle.com (pick **USDC** and **Base Sepolia**, then paste the **address**,
+not the key):
+- Agent A: about 5 test USDC (a run spends about 0.20)
+- Agent B: about 1 test USDC (a run spends about 0.10)
+
+The faucet allows one request per network every 2 hours. If B's request is refused, use the faucet at
+portal.cdp.coinbase.com. To check a balance, search the address on sepolia.basescan.org.
+
+#### 4. Fill in `.env`
+
+```bash
+NETWORK=base-sepolia
+
+AGENT_A_PRIVATE_KEY=0x...          # Agent A's key from step 3
+AGENT_B_PRIVATE_KEY=0x...          # Agent B's key from step 3
+SITE_PAY_TO=0x...                  # the SITE wallet's ADDRESS (no key needed)
+
+AGENT_A_PROVIDER=nvidia
+AGENT_A_MODEL=nvidia/nemotron-3.5-lightning-30b-a3b
+AGENT_B_PROVIDER=nvidia
+AGENT_B_MODEL=nvidia/nemotron-3-ultra-550b-a55b
+NVIDIA_API_KEY=nvapi-...
+
+RAG_MODE=local
+EMBED_MODEL=nvidia/nemotron-3.5-embed-1b
+```
+
+A and B may use the same provider, but not the same model. Leave `ANTHROPIC_API_KEY` and
+`OPENAI_API_KEY` empty unless you use those providers. `.env` is in `.gitignore`, so never force-add it.
+
+#### 5. Ports
+
+| Port | What runs there | How it starts |
+|---|---|---|
+| **8000** | Paywall site (Ramya): catalog, previews, paid articles | you start it (terminal 1) |
+| **8090** | Control UI and its API (`orchestrator.py`) | you start it (terminal 2) |
+| **8001** | Agent A's answer service (the pass B buys) | **started automatically** in the PUBLISH phase; do not start it yourself |
+| 11434 | Ollama (only if you use a local model) | the Ollama app |
+
+`dashboard.py` (the read-only dashboard) also uses 8090, so run either it or `orchestrator.py`, not both.
+
+#### 6. Start it (two terminals)
+
+**Terminal 1: paywall site on :8000**
+
+```bash
+source .venv/bin/activate
+uvicorn app:app --app-dir site --port 8000
+```
+
+(`uvicorn site.app:app` does not work, because `site` clashes with Python's built-in module.)
+
+**Terminal 2: control UI on :8090**
+
+```bash
+source .venv/bin/activate
+python orchestrator.py
+```
+
+Then open **http://localhost:8090**.
+
+#### 7. A run in the UI
+
+1. Type a task and a budget (at most 0.50), then press **Create agents**. Nemotron writes each agent's
+   brief, and each agent gets its wallet.
+2. **Start search**: Agent A searches our catalog. Its model decides what to search and what to preview.
+3. **Next**: Agent A chooses which articles to buy.
+4. **Next**: an **Approve / Deny** card appears for any purchase over 0.10. Approve to pay from A's test
+   wallet. Deny means no payment.
+5. **Next** through INDEX (articles split and embedded) and PUBLISH (Agent A opens its answer service
+   on :8001 and picks a pass price).
+6. **Next**: Agent B searches, finds the pass and buys it (paid to Agent A's wallet).
+7. Ask questions: pick a recommended chip, type one, or press **Let B choose**. Up to 3 answers per
+   pass. The 4th question is redirected to the original article, with no charge.
+8. **Next** shows the report: wallets, P&L from on-chain-verified receipts, Q&A and redirects.
+   **Next** again finishes the run.
+
+If a phase fails, the Next button turns into **Retry** and runs that phase again.
+
+#### 8. Stop it, and common problems
+
+- Stop: press `Ctrl+C` in both terminals. The orchestrator also stops the :8001 answer service.
+- `SERVICE_PORT_BUSY` or "address already in use": an old process still holds the port.
+  Find it with `lsof -i :8001` (or `:8000`, `:8090`) and stop it with `kill <pid>`.
+- `NVIDIA_API_KEY is not set` or `nvidia 401`: check the key in `.env`, then restart `orchestrator.py`.
+- `nvidia 503 ... queue max_wait_ms`: NVIDIA's free tier is busy. Wait a moment and press Retry.
+- The site is not reachable: terminal 1 must be running before you press **Start search**.
+- A purchase fails with an insufficient-funds error: fund the wallet again from the faucet.
+
+#### 9. Without the UI (command line)
+
+The site must be running on :8000 for these too.
 
 | Command | What it does |
 |---|---|
@@ -34,9 +150,9 @@ still needed: payments are real.
 | `python run_trials.py` | 5 rounds of A then B. Prints `Agent A: x/5 passed` and saves `runs/trials.md`. A's purchase needs a `y` each round. |
 | `python dashboard.py` | Live dashboard at http://localhost:8090: wallet balances (start, now, change), each agent's steps, the B→A Q&A as a chat, and payments with explorer links. Reads only `runs/log.jsonl` and public balances. |
 | `pytest tests/test_loop.py` | Offline tests for the loop, main, report and trials. No network and no money. |
+| `pytest` | All tests (offline: fake site, fake wallet, fake model; no money). |
 
-**Step-by-step control UI.** `python orchestrator.py`, then open http://localhost:8090 (start the site
-first). Type a task and a budget (max 0.50), then **Create agents**: Agent A's model drafts a brief for
+**About the control UI.** Type a task and a budget (max 0.50), then **Create agents**: Agent A's model drafts a brief for
 each agent, and each agent gets its own wallet from `AGENT_WALLET_1_KEY`…`_4_KEY` (or the A/B keys).
 **Start search** searches only our catalog. **Next** moves through the phases SEARCH → CHOOSE →
 APPROVAL/PAY → INDEX → PUBLISH → B_PASS → QUESTIONS → REPORT → DONE. Each phase pauses at its end.
