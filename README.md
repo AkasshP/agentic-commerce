@@ -19,8 +19,8 @@ No paid API keys are needed. Both agents run on NVIDIA's free hosted models.
 | Python 3.11 or newer (tested on 3.14) | runs everything | python.org, or `brew install python` |
 | git | clone the repo | `brew install git` |
 | An NVIDIA API key (free, starts with `nvapi-`) | the agents' models and the embeddings | build.nvidia.com → sign in → **Get API Key** (it is shown only once, so copy it straight away) |
-| 3 Base Sepolia test wallets | Agent A, Agent B, and the site that receives article money | made with one command in step 3 |
-| Test USDC (free) | real x402 payments on the testnet | faucet.circle.com → USDC → Base Sepolia |
+| Base Sepolia test wallets | Agent A, Agent B, and the site that receives article money | the team's funded A and B wallets (step 3); keys from Akassh in private |
+| Test USDC | real x402 payments on the testnet | already in the team wallets; faucet.circle.com only for top-ups |
 
 You do **not** need ETH for gas: x402 payments are signed authorizations, and the x402.org facilitator
 pays the gas.
@@ -38,7 +38,24 @@ cp .env.example .env
 
 Keep the virtual environment active (`source .venv/bin/activate`) in every terminal you open below.
 
-#### 3. Make test wallets
+#### 3. Test wallets
+
+**Team wallets: use these, do not mint new ones.** Agent A and Agent B already have funded Base
+Sepolia test wallets. Everyone on the team uses these same two wallets, so nobody needs to request
+from the faucet:
+
+| Agent | Address (public) | Test USDC (Dec 17, 2026) |
+|---|---|---|
+| Agent A | `0x7c152CCF0Ffd7B4Aa3f6dCc372046Bdf465E5498` | about 19.2 |
+| Agent B | `0x00B2259095415A18363b64095512a23B4c8d533A` | about 19.8 |
+
+- A run spends about 0.20 from A and 0.10 from B, so these balances last for many runs. Check the live
+  balance by searching the address on sepolia.basescan.org.
+- **Private keys are never in this repo.** Ask Akassh for `AGENT_A_PRIVATE_KEY` and
+  `AGENT_B_PRIVATE_KEY` through a private message, and paste them only into your own `.env`.
+- Only top up from the faucet when a balance falls below about 1 test USDC, and tell the team when you do.
+
+**Your own wallets (optional).** To use separate wallets instead, make them like this:
 
 This prints three new test wallets as `name address private_key`. Put the private keys only in `.env`,
 never in chat or in git:
@@ -49,7 +66,7 @@ for name in ('AGENT_A_PRIVATE_KEY', 'AGENT_B_PRIVATE_KEY', 'SITE'):
     a = Account.create(); print(name, a.address, '0x' + a.key.hex().removeprefix('0x'))"
 ```
 
-Fund the wallets at faucet.circle.com (pick **USDC** and **Base Sepolia**, then paste the **address**,
+Fund your own wallets at faucet.circle.com (pick **USDC** and **Base Sepolia**, then paste the **address**,
 not the key):
 - Agent A: about 5 test USDC (a run spends about 0.20)
 - Agent B: about 1 test USDC (a run spends about 0.10)
@@ -62,9 +79,9 @@ portal.cdp.coinbase.com. To check a balance, search the address on sepolia.bases
 ```bash
 NETWORK=base-sepolia
 
-AGENT_A_PRIVATE_KEY=0x...          # Agent A's key from step 3
-AGENT_B_PRIVATE_KEY=0x...          # Agent B's key from step 3
-SITE_PAY_TO=0x...                  # the SITE wallet's ADDRESS (no key needed)
+AGENT_A_PRIVATE_KEY=0x...          # team wallet A (key from Akassh, privately)
+AGENT_B_PRIVATE_KEY=0x...          # team wallet B (key from Akassh, privately)
+SITE_PAY_TO=0x...                  # any address you control that receives article money (no key needed)
 
 AGENT_A_PROVIDER=nvidia
 AGENT_A_MODEL=nvidia/nemotron-3.5-lightning-30b-a3b
