@@ -141,6 +141,18 @@ def end_run(state) -> None:
     _runs.pop(id(state), None)
 
 
+def bought_articles(state) -> dict:
+    """{id: {"id","title","text"}} bought and checked in this run. For the orchestrator only:
+    article text must never go to the UI, an API response or the log."""
+    run = _runs.get(id(state))
+    return {k: dict(v) for k, v in run.articles.items()} if run else {}
+
+
+def previews_seen(state) -> dict:
+    run = _runs.get(id(state))
+    return dict(run.previews) if run else {}
+
+
 def _spent_file(role: str) -> str:
     return os.path.join(config.RUNS_DIR, f"spent_{role}.json")
 

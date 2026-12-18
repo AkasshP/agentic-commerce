@@ -64,8 +64,19 @@ def run_ids() -> list[str]:
     return seen[::-1]          # newest first
 
 
+HIDDEN_FIELDS = {"pass_token"}   # bearer tokens stay in the log, never in an API response
+
+
+def _scrub(value):
+    if isinstance(value, dict):
+        return {k: ("<hidden>" if k in HIDDEN_FIELDS else _scrub(v)) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_scrub(v) for v in value]
+    return value
+
+
 def build_state(run_id: str) -> dict:
-    lines = read_log(run_id)
+    lines = [_scrub(line) for line in read_log(run_id)]
     agents: dict[str, dict] = {}
     for line in lines:
         if line["tool"] == "agent_start":

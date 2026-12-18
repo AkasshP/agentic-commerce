@@ -1,0 +1,179 @@
+"""Orchestrator: phases, UI approvals, HTTP API (part 3). Owner: Akassh.
+
+Reuses the offline fakes from tests/test_loop.py (site, A service, wallet, chain check).
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+
+import pytest
+from eth_account import Account
+from fastapi.testclient import TestClient
+
+from test_loop import A_ADDRESS, B_ADDRESS, SITE_PAY_TO, _real_ask_human, env  # noqa: F401
+
+EXTRA_MODULES = ["orchestrator", "agent.registry", "agent.wallets", "dashboard"]
+SECRET_A, SECRET_B = Account.create().key.hex(), Account.create().key.hex()
+
+
+def fake_model(provider, model, system, user):
+    if "draft short briefs" in system:
+        return json.dumps({"A": {"name": "Scout", "goal": "Buy laptop reviews", "search_queries": ["laptop"],
+                                 "max_budget": 0.5},
+                           "B": {"name": "Asker", "goal": "Get 3 laptop facts", "search_queries": ["laptop"],
+                                 "max_budget": 0.3}})
+    if "Pick which articles" in system:
+        return '{"buy": ["P-2", "P-777", "P-1"], "why": "P-2 is the tested review"}'
+    if "Pick the ONE question" in system:
+        return user.splitlines()[-1]
+    raise AssertionError(system)
+
+
+@pytest.fixture
+def o(env, monkeypatch):
+    for name in EXTRA_MODULES:
+        sys.modules.pop(name, None)
+    import agent
+    agent.__dict__.pop("registry", None)
+    agent.__dict__.pop("wallets", None)
+    monkeypatch.setenv("APPROVAL_MODE", "ui")
+    monkeypatch.setenv("AGENT_A_PRIVATE_KEY", SECRET_A)
+    monkeypatch.setenv("AGENT_B_PRIVATE_KEY", SECRET_B)
+    monkeypatch.setattr(env.tools.rules, "ask_human", _real_ask_human)
+    from agent import approvals, wallets
+    pool = iter([{"address": A_ADDRESS, "key_env": "AGENT_A_PRIVATE_KEY"},
+                 {"address": B_ADDRESS, "key_env": "AGENT_B_PRIVATE_KEY"}])
+    monkeypatch.setattr(wallets, "assign", lambda name: next(pool))
+    import dashboard
+    monkeypatch.setattr(dashboard, "usdc_balance", lambda addr: 1.0)
+    import orchestrator
+    book = approvals.Book()
+    monkeypatch.setattr(approvals, "BOOK", book)                 # the one tools.py waits on
+    orc = orchestrator.Orchestrator(book=book, settings={"A": ("fake", "a"), "B": ("fake", "b")},
+                                    complete_fn=fake_model)
+    monkeypatch.setattr(orchestrator, "ORCH", orc)
+    env.orc, env.http, env.mod = orc, TestClient(orchestrator.app), orchestrator
+    responses = []
+    real_request = env.http.request
+
+    def recording(method, url, *a, **k):
+        r = real_request(method, url, *a, **k)
+        responses.append(r.text)
+        return r
+    env.http.request = recording
+    env.responses = responses
+    yield env
+    orc._end_runs()
+    for name in EXTRA_MODULES:
+        sys.modules.pop(name, None)
+
+
+def step(env, path="/api/next"):
+    r = env.http.post(path)
+    assert r.status_code == 200, r.text
+    env.orc.wait()
+    return env.http.get("/api/control").json()
+
+
+def approve_pending(env, approve=True):
+    import time
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        cards = env.http.get("/api/control").json()["approvals"]
+        if cards:
+            r = env.http.post(f"/approvals/{cards[0]['id']}", json={"approve": approve})
+            assert r.status_code == 200, r.text
+            return cards[0]
+        time.sleep(0.02)
+    raise AssertionError("no approval card")
+
+
+def test_full_run_through_every_phase(o):
+    s = o.http.post("/api/agents", json={"task": "best student laptop", "budget": 0.5}).json()
+    assert s["phase"] == "CREATED" and s["status"] == "paused"
+    assert s["record"]["agents"]["A"]["name"] == "Scout" and s["record"]["agents"]["B"]["balance"] == 1.0
+
+    s = step(o, "/api/start-search")
+    assert s["phase"] == "SEARCH" and s["step"] == 1 and {i["id"] for i in s["found"]} >= {"P-2"}
+    s = step(o)
+    assert s["phase"] == "CHOOSE" and [c["id"] for c in s["chosen"]] == ["P-2"]   # P-777 and P-1 dropped
+
+    o.http.post("/api/next")
+    card = approve_pending(o)
+    assert (card["item"], card["price"], card["pay_to"], card["wallet"]) == ("P-2", 0.20, SITE_PAY_TO, A_ADDRESS)
+    o.orc.wait()
+    s = o.http.get("/api/control").json()
+    assert s["phase"] == "PAY" and s["step"] == 2 and s["bought"][0]["ok"]
+
+    s = step(o)
+    assert s["phase"] == "INDEX"
+    s = step(o)
+    assert s["phase"] == "PUBLISH" and s["offer"]["pay_to"] == A_ADDRESS and s["step"] == 3
+    s = step(o)
+    assert s["phase"] == "B_PASS" and s["has_pass"] and s["step"] == 4
+    s = step(o)
+    assert s["phase"] == "QUESTIONS" and s["step"] == 5
+
+    statuses = [o.http.post("/api/ask", json={"question": q}).json()["status"]
+                for q in ["Best laptop?", "Battery?", "Weight?", "Price?"]]
+    assert statuses == ["answer", "answer", "answer", "redirect"]
+    assert len(o.world.questions) == 3
+
+    s = step(o)
+    assert s["phase"] == "REPORT" and s["report"]["sentence"].startswith("Trade between two agents")
+    s = step(o)
+    assert s["phase"] == "DONE" and s["status"] == "done"
+    assert [p[1:3] for p in o.world.payments] == [(SITE_PAY_TO, 0.20), (A_ADDRESS, 0.10)]
+
+
+def test_no_key_in_any_api_response(o):
+    test_full_run_through_every_phase(o)
+    o.http.get("/api/report"), o.http.get("/api/state"), o.http.get("/api/runs")
+    everything = "\n".join(o.responses)
+    assert len(o.responses) > 20
+    for secret in (SECRET_A, SECRET_B, SECRET_A[2:], SECRET_B[2:]):
+        assert secret not in everything
+    assert "PRIVATE_KEY" not in everything and "key_env" not in everything
+    for i, text in enumerate(o.responses):
+        assert "tok-1" not in text, (i, text[max(0, text.find("tok-1") - 300):text.find("tok-1") + 50])
+    assert '"pass_token":"' not in everything.replace('"pass_token":"<hidden>"', "")
+
+
+def test_deny_in_ui_means_no_payment(o):
+    o.http.post("/api/agents", json={"task": "t", "budget": 0.5})
+    step(o, "/api/start-search"), step(o)
+    o.http.post("/api/next")
+    approve_pending(o, approve=False)
+    o.orc.wait()
+    s = o.http.get("/api/control").json()
+    assert s["status"] == "error" and "APPROVAL_DENIED" in s["message"]
+    assert o.world.payments == []
+
+
+def test_next_cannot_skip_a_pending_approval(o):
+    o.http.post("/api/agents", json={"task": "t", "budget": 0.5})
+    step(o, "/api/start-search"), step(o)
+    o.http.post("/api/next")
+    card = None
+    import time
+    for _ in range(250):
+        cards = o.http.get("/api/control").json()["approvals"]
+        if cards:
+            card = cards[0]
+            break
+        time.sleep(0.02)
+    assert card and o.http.post("/api/next").status_code == 409
+    assert o.http.post("/api/ask", json={"question": "x"}).status_code == 409
+    assert o.http.post("/approvals/not-a-card", json={"approve": True}).status_code == 409
+    assert o.world.payments == []
+    o.http.post(f"/approvals/{card['id']}", json={"approve": False})
+    o.orc.wait()
+
+
+def test_start_search_only_from_created_and_budget_checked(o):
+    assert o.http.post("/api/agents", json={"task": "t", "budget": 0.9}).status_code == 409
+    o.http.post("/api/agents", json={"task": "t", "budget": 0.5})
+    step(o, "/api/start-search")
+    assert o.http.post("/api/start-search").status_code == 409
