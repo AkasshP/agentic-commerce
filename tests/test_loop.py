@@ -646,3 +646,123 @@ def test_report_ignores_dashboard_events(env, monkeypatch):
              for t in ("agent_start", "say", "agent_end")]
     monkeypatch.setattr(report, "read_log", lambda run_id=None: lines)
     assert report.collect("r")["agents"] == []
+
+
+# ---------------------------------------------------------------- UI approvals (part 2)
+
+def _real_ask_human(item_id, price, input_fn=input):
+    """Same contract as rules.ask_human: only "y"/"yes" approves."""
+    return str(input_fn(f"Approve buying {item_id} for {price:.2f} USDC? [y/n] ")).strip().lower() in ("y", "yes")
+
+
+@pytest.fixture
+def ui(env, monkeypatch):
+    from agent import approvals
+    monkeypatch.setenv("APPROVAL_MODE", "ui")
+    monkeypatch.setattr(env.tools.rules, "ask_human", _real_ask_human)
+    book = approvals.Book()
+    monkeypatch.setattr(approvals, "BOOK", book)
+    env.book = book
+    return env
+
+
+def _decide_when_shown(book, approve, seen):
+    import threading
+
+    def run():
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            cards = book.pending()
+            if cards:
+                seen.append(cards[0])
+                book.decide(cards[0]["id"], approve)
+                return
+            time.sleep(0.01)
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    return t
+
+
+def _a_state(env, run_id="ui-run"):
+    st = env.tools.rules.RunState(agent="A", task_budget=0.50, seen={})
+    env.tools.start_run("A", st, run_id, "fake", "m")
+    env.tools.dispatch("A", st, "search_articles", {"query": "laptop", "max_price": 0.5})
+    env.tools.dispatch("A", st, "get_preview", {"id": "P-2"})
+    return st
+
+
+def test_ui_approval_card_then_payment(ui):
+    st, seen = _a_state(ui), []
+    t = _decide_when_shown(ui.book, True, seen)
+    r = ui.tools.dispatch("A", st, "propose_purchase", {"id": "P-2", "price": 0.20})
+    t.join()
+    assert r["status"] == "bought"
+    card = seen[0]
+    assert {k: card[k] for k in ("item", "title", "price", "pay_to", "network", "wallet")} == {
+        "item": "P-2", "title": "Beginner laptops under $800", "price": 0.20, "pay_to": SITE_PAY_TO,
+        "network": NET, "wallet": A_ADDRESS}
+    assert ui.world.payments == [(A_ADDRESS, SITE_PAY_TO, 0.20, "http://localhost:8000/articles/P-2")]
+
+
+def test_ui_deny_means_no_payment(ui):
+    st, seen = _a_state(ui), []
+    t = _decide_when_shown(ui.book, False, seen)
+    r = ui.tools.dispatch("A", st, "propose_purchase", {"id": "P-2", "price": 0.20})
+    t.join()
+    assert r["error"] == "APPROVAL_DENIED"
+    assert ui.world.payments == [] and st.spent == 0
+    assert ui.book.all()[0]["status"] == "denied"
+
+
+def test_ui_approval_timeout_means_no_payment(ui, monkeypatch):
+    monkeypatch.setenv("APPROVAL_TIMEOUT", "1")
+    st = _a_state(ui)
+    r = ui.tools.dispatch("A", st, "propose_purchase", {"id": "P-2", "price": 0.20})
+    assert r["error"] == "APPROVAL_DENIED" and ui.world.payments == []
+    assert ui.book.all()[0]["status"] == "timeout"
+
+
+def test_cheap_purchase_needs_no_card(ui):
+    ui.world.articles["P-1"] = "Laptop X and Laptop Y."
+    ui.world.previews["P-1"] = {**ui.world.previews["P-2"], "id": "P-1", "price": 0.02, "answers_allowed": False}
+    st = _a_state(ui)
+    ui.tools.dispatch("A", st, "search_articles", {"query": "short", "max_price": 0.05})
+    r = ui.tools.dispatch("A", st, "propose_purchase", {"id": "P-1", "price": 0.02})
+    assert ui.book.all() == []
+    assert r["status"] == "bought"
+
+
+def test_agent_tools_cannot_approve(ui):
+    import inspect
+    for role in ("A", "B"):
+        assert not [s for s in ui.tools.schemas(role) if "approv" in s["name"].lower()]
+    st = _a_state(ui)
+    for name in ("approve", "approvals", "decide"):
+        assert ui.tools.dispatch("A", st, name, {"id": "P-2"})["error"] == "UNKNOWN_TOOL"
+    assert "decide(" not in inspect.getsource(ui.tools)          # tools only ever request()
+
+
+def test_price_change_after_approval_still_fails(ui, monkeypatch):
+    """The 402 asks 0.45 after the human approved 0.20: wallet.buy's check_402 stops it."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("real_rules_for_test", os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "rules.py"))
+    real_rules = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, "config", __import__("types").SimpleNamespace(
+        load_network=lambda: __import__("types").SimpleNamespace(name="base-sepolia", caip2=NET)))
+    spec.loader.exec_module(real_rules)
+    fake_rules = ui.tools.rules
+
+    def buy(self, url, approved_price, approved_pay_to, method="GET", json=None):
+        try:
+            real_rules.check_402(approved_price, approved_pay_to, 0.45, approved_pay_to, NET)
+        except real_rules.RuleError as e:
+            raise fake_rules.RuleError(e.code, e.detail)
+        raise AssertionError("signed a changed 402")
+
+    monkeypatch.setattr(ui.tools.wallet_mod.Wallet, "buy", buy)
+    st, seen = _a_state(ui), []
+    t = _decide_when_shown(ui.book, True, seen)
+    r = ui.tools.dispatch("A", st, "propose_purchase", {"id": "P-2", "price": 0.20})
+    t.join()
+    assert seen and r["error"] == "PRICE_MISMATCH" and st.spent == 0

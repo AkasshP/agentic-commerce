@@ -29,6 +29,7 @@ import chain_check
 import config
 import rules
 import wallet as wallet_mod
+from agent import approvals
 from logkit import log_event
 
 TOOLS_A = ["search_articles", "get_preview", "propose_purchase", "start_answer_service", "finish"]
@@ -284,18 +285,19 @@ def _propose_purchase(run: _Run, args: dict) -> dict:
     st = run.state
 
     entry = rules.check_purchase(st, item_id, price)
-    if rules.needs_approval(price) and not rules.ask_human(item_id, price):
-        raise rules.RuleError("APPROVAL_DENIED", f"human said no to {item_id} at {price}")
-
     is_pass = entry.get("kind") == "pass"
     pay_to = entry["pay_to"]
+    if run.wallet is None:
+        run.wallet = wallet_mod.Wallet(run.key_env)   # creating it signs nothing
+    if rules.needs_approval(price) and not _human_approves(run, entry, item_id, price):
+        raise rules.RuleError("APPROVAL_DENIED", f"human said no to {item_id} at {price}")
+
     if is_pass:
         url, method = f"{config.SERVICE_URL}/pass", "POST"
     else:
         url, method = f"{config.SITE_URL}/articles/{item_id}", "GET"
 
-    if run.wallet is None:
-        run.wallet = wallet_mod.Wallet(run.key_env)
+    # wallet.buy runs rules.check_402 with the APPROVED price and pay-to: a changed 402 fails.
     body, receipt = run.wallet.buy(url, price, pay_to, method=method)
 
     chain_check.verify(receipt, run.wallet.address, pay_to, price)
@@ -320,6 +322,19 @@ def _propose_purchase(run: _Run, args: dict) -> dict:
         return {"error": e.code, "detail": getattr(e, "detail", "") or str(e), **paid}
     run.articles[item_id] = {"id": item_id, "title": body.get("title", ""), "text": text}
     return {"status": "bought", "id": item_id, "title": body.get("title", ""), "text": text, **paid}
+
+
+def _human_approves(run: _Run, entry: dict, item_id: str, price: float) -> bool:
+    """rules.ask_human decides. In UI mode its answer comes from an approval card (agent/approvals.py),
+    which only POST /approvals/{id} can settle. Nothing an agent sends can approve."""
+    if approvals.mode() != "ui":
+        return rules.ask_human(item_id, price)
+    title = (run.previews.get(item_id) or {}).get("title") or entry.get("title", "")
+    card = {"run_id": run.run_id, "agent": run.role, "item": item_id, "title": title, "price": price,
+            "pay_to": entry["pay_to"], "network": entry.get("network") or run.network.caip2,
+            "wallet": run.wallet.address}
+    approved = approvals.BOOK.request(card)
+    return rules.ask_human(item_id, price, input_fn=lambda _prompt: "y" if approved else "n")
 
 
 def _start_answer_service(run: _Run, args: dict) -> dict:
