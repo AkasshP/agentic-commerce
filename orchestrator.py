@@ -406,11 +406,24 @@ class Orchestrator:
         answers = sum(1 for q in self.qa if q.get("status") == "answer")
         return f"Bought pass for {self.b_receipt['price']:.2f} USDC and got {answers} answer(s)."
 
+    QA_FIELDS = ("question", "auto", "status", "answer", "sources", "used", "left", "reason",
+                 "article_id", "url", "price", "error")
+
     def build_report(self) -> dict:
+        """Receipts re-verified on chain (report.collect), P&L from verified payments only, each
+        agent's name and wallet, the formal Q&A table and the redirects."""
         import report
         data = report.collect(self.run_id)
-        return {"run_id": self.run_id, "pnl": data["pnl"], "receipts": data["receipts"],
-                "qa": self.qa, "sentence": report.OWN_AGENT_SENTENCE}
+        agents = {role: {k: a[k] for k in ("name", "address", "provider", "model")}
+                  for role, a in self.record["agents"].items()}
+        qa = [{k: q[k] for k in self.QA_FIELDS if k in q} for q in self.qa]
+        return {"run_id": self.run_id, "task": self.record["task"], "agents": agents,
+                "pnl": data["pnl"], "receipts": data["receipts"], "qa": qa,
+                "answers": sum(1 for q in qa if q.get("status") == "answer"),
+                "redirects": sum(1 for q in qa if q.get("status") == "redirect"),
+                "no_answers": sum(1 for q in qa if q.get("status") == "no_answer"),
+                "articles": self.indexed.get("articles", []), "offer": self.offer,
+                "sentence": report.OWN_AGENT_SENTENCE}
 
     def _phase_done(self) -> None:
         self._end_runs()

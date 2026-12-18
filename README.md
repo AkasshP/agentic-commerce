@@ -33,6 +33,23 @@ still needed: payments are real.
 | `python dashboard.py` | Live dashboard at http://localhost:8090: wallet balances (start, now, change), each agent's steps, the B→A Q&A as a chat, and payments with explorer links. Reads only `runs/log.jsonl` and public balances. |
 | `pytest tests/test_loop.py` | Offline tests for the loop, main, report and trials. No network and no money. |
 
+**Step-by-step control UI.** `python orchestrator.py`, then open http://localhost:8090 (start the site
+first). Type a task and a budget (max 0.50), then **Create agents**: Agent A's model drafts a brief for
+each agent, and each agent gets its own wallet from `AGENT_WALLET_1_KEY`…`_4_KEY` (or the A/B keys).
+**Start search** searches only our catalog. **Next** moves through the phases SEARCH → CHOOSE →
+APPROVAL/PAY → INDEX → PUBLISH → B_PASS → QUESTIONS → REPORT → DONE. Each phase pauses at its end.
+Purchases over 0.10 show an **Approve / Deny** card; only `POST /approvals/{id}` can approve.
+Agent A indexes every article it bought (NVIDIA embeddings, `EMBED_MODEL`) and sells one pass over
+all of them. Agent B asks with recommended-question chips, typed questions or **Let B choose**, and
+gets formal answers with sources. **Report** shows names, wallets, P&L, Q&A and redirects.
+`RAG_MODE=single` uses the old one-article service.
+
+| Command | What it does |
+|---|---|
+| `python orchestrator.py` | Control UI and API on :8090 (`APPROVAL_MODE=ui`) |
+| `python -m rag.service --store-path ... --price 0.10 --pay-to ... --provider ... --model ...` | Multi-article answer service by hand (normally started in PUBLISH) |
+| `pytest tests/test_wallets.py tests/test_orchestrator.py tests/test_rag.py` | Offline tests for the control UI work |
+
 **Limits enforced around the model:** 0.50 USDC per task, 15 tool calls per run, human approval over 0.10.
 The model never sees a private key or wallet. Every payment is checked on chain before it counts.
 

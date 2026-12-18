@@ -284,3 +284,28 @@ def test_redirect_card_names_the_article_and_price(o):
     card = o.http.post("/api/ask", json={"question": "d?"}).json()
     assert card["status"] == "redirect" and card["article_id"] == "P-2" and card["price"] == 0.20
     assert len(o.world.questions) == 3 and len(o.world.payments) == 2       # no model call, no charge
+
+
+# ---------------------------------------------------------------- report (part 7)
+
+def test_report_has_names_wallets_qa_redirects_pnl_and_sentence(o):
+    _to_questions(o)
+    for q in ["Best laptop?", "Battery?", "Weight?", "Price?"]:
+        o.http.post("/api/ask", json={"question": q})
+    s = step(o)
+    assert s["phase"] == "REPORT"
+    r = o.http.get("/api/report").json()
+    assert r["agents"]["A"] == {"name": "Scout", "address": A_ADDRESS, "provider": "fake", "model": "a"}
+    assert r["agents"]["B"]["name"] == "Asker" and r["agents"]["B"]["address"] == B_ADDRESS
+    assert [q["status"] for q in r["qa"]] == ["answer", "answer", "answer", "redirect"]
+    assert r["answers"] == 3 and r["redirects"] == 1 and r["qa"][3]["article_id"] == "P-2"
+    assert r["pnl"]["A"] == {"spent": 0.2, "earned": 0.1, "net": -0.1}
+    assert r["pnl"]["B"] == {"spent": 0.1, "earned": 0.0, "net": -0.1}
+    assert all(x["verified"] for x in r["receipts"]) and len(r["receipts"]) == 2
+    assert r["sentence"] == "Trade between two agents built by this team, on Base Sepolia testnet. Not a real market."
+    assert "tok-1" not in json.dumps(r) and "text" not in r
+
+
+def test_report_route_waits_for_the_report_phase(o):
+    o.http.post("/api/agents", json={"task": "t", "budget": 0.5})
+    assert o.http.get("/api/report").status_code == 409
